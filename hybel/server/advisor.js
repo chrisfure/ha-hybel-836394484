@@ -140,7 +140,8 @@ export class Advisor {
         aktive_automasjoner: autos,
         ute: outdoor,
         ventilasjonsaggregat: vent,
-        værvarsel: forecast
+        værvarsel: forecast,
+        hjemme_borte_tilgjengelig: eng.presenceIds().length > 0
       }
     };
   }
@@ -289,7 +290,7 @@ Svar KUN med gyldig JSON på denne formen (ingen tekst før eller etter):
   "automasjoner": [{
     "navn": "kort navn",
     "hvorfor": "1 setning",
-    "når": {"type": "time", "at": "HH:MM"} eller {"type": "sunset" | "sunrise", "offset": minutter (-180..180)},
+    "når": {"type": "time", "at": "HH:MM"} eller {"type": "sunset" | "sunrise", "offset": minutter (-180..180)} eller (bare hvis hjemme_borte_tilgjengelig er true) {"type": "leave"} / {"type": "arrive"} for når leietakeren drar eller kommer hjem,
     "dager": [1,2,3,4,5,6,7] (1 = mandag),
     "sett": {"d1": 19, "d3": "low"}  (temperatur som tall for varme, nivå som tekst for ventilasjon, lysstyrke 0–100 for lys),
     "deretter": [{"at": "HH:MM", "sett": {"d1": 21}}]  (valgfritt, maks 3: samme enheter settes til nye verdier senere, f.eks. senk kl. 23 og opp igjen kl. 06.30 i én automasjon)
@@ -378,6 +379,7 @@ ${JSON.stringify(payload)}`;
       const w = a['når'] || a.naar || a.when || {};
       let trigger;
       if (w.type === 'time' && isTime(w.at)) trigger = { type: 'time', at: w.at, offset: 0 };
+      else if ((w.type === 'leave' || w.type === 'arrive') && this.engine.presenceIds().length) trigger = { type: w.type };
       else if ((w.type === 'sunset' || w.type === 'sunrise') && Math.abs(Number(w.offset) || 0) <= 180) trigger = { type: w.type, offset: Math.round((Number(w.offset) || 0) / 15) * 15 };
       else return null;
       const days = [...new Set((Array.isArray(a.dager) ? a.dager : [1, 2, 3, 4, 5, 6, 7]).map(Number).filter((n) => n >= 1 && n <= 7))].sort();
@@ -391,7 +393,7 @@ ${JSON.stringify(payload)}`;
       const at0 = trigger.type === 'time' ? trigger.at : trigger.type === 'sunrise' ? '07:00' : '17:00';
       for (const [code, e] of codes) if (values[keyOf(e.entity_id)] != null && this.bathTooCold(e, values[keyOf(e.entity_id)], at0)) return null;
       const steps = [];
-      for (const st of (Array.isArray(a.deretter) ? a.deretter : []).slice(0, 3)) {
+      for (const st of (trigger.type === 'leave' || trigger.type === 'arrive' ? [] : Array.isArray(a.deretter) ? a.deretter : []).slice(0, 3)) {
         if (!isTime(st?.at)) continue;
         const sv = {};
         for (const k of Object.keys(values)) {

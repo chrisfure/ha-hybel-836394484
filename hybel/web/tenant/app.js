@@ -258,6 +258,8 @@ function autoWhen(t, w) {
   } else if (t.type === 'light') s = L(`Når ${(entity(t.entity)?.label || 'lyset').toLowerCase()} slås ${t.to === 'on' ? 'på' : 'av'}`, `When ${(entity(t.entity)?.label || 'the light').toLowerCase()} turns ${t.to === 'on' ? 'on' : 'off'}`);
   else if (t.type === 'humidity') s = L(`Når luftfuktigheten er over ${t.above} %`, `When humidity is above ${t.above} %`);
   else if (t.type === 'button') s = `${entity(t.entity)?.label || L('Knapp', 'Button')}: ${eventLabel(t.event).toLowerCase()}`;
+  else if (t.type === 'arrive') s = L('Når du kommer hjem', 'When you get home');
+  else if (t.type === 'leave') s = L('Når du drar', 'When you leave');
   else s = '';
   if (w) s += ` (${w.from}–${w.to})`;
   return s;
@@ -589,7 +591,7 @@ function autoTab() {
   const m = S.m;
   let h = '';
   if (!m.automations.length) h += `<p class="intro">${L('Automasjoner gjør ting av seg selv – f.eks. «Kos 30 min før solnedgang» eller «Slå av lyset kl. 23».', 'Automations do things on their own – e.g. “Cosy 30 min before sunset” or “Turn off the lights at 23:00”.')}</p>`;
-  const extra = (a) => [(a.steps || []).length ? `${L('også', 'also')} ${a.steps.map((st) => st.trigger.at).join(', ')}` : '', a.window ? `${a.window.from}–${a.window.to}` : '', a.days.length !== 7 ? autoDays(a.days) : '', a.revert_after ? `${L('tilbake etter', 'revert after')} ${revertLabel(a.revert_after)}` : ''].filter(Boolean).join(' · ');
+  const extra = (a) => [a.presence === 'home' ? L('bare når du er hjemme', 'only when you’re home') : a.presence === 'away' ? L('bare når du er borte', 'only when you’re away') : '', (a.steps || []).length ? `${L('også', 'also')} ${a.steps.map((st) => st.trigger.at).join(', ')}` : '', a.window ? `${a.window.from}–${a.window.to}` : '', a.days.length !== 7 ? autoDays(a.days) : '', a.revert_after ? `${L('tilbake etter', 'revert after')} ${revertLabel(a.revert_after)}` : ''].filter(Boolean).join(' · ');
 
   // 1. Knapper – én gruppe per knapp, sortert på knappenummer og retning.
   const buttons = m.automations.filter((a) => a.trigger.type === 'button');
@@ -1584,10 +1586,12 @@ function autoEditorHTML() {
   if (lights.length) types.push(['light', L('Lys', 'Light')]);
   const buttons = m.entities.filter((e) => e.kind === 'button' && e.events.length);
   if (buttons.length) types.push(['button', L('Knapp', 'Button')]);
+  const pres = m.presence?.enabled;
+  if (pres || ['arrive', 'leave'].includes(t.type)) types.push(['arrive', L('Kommer hjem', 'Arrive home')], ['leave', L('Drar', 'Leave')]);
   let html = subHTML(a.id ? L('Rediger automasjon', 'Edit automation') : L('Ny automasjon', 'New automation'), L('Automasjon', 'Automation')) + toastHTML();
 
   html += `<section class="card form"><span class="field-label">${L('Når', 'When')}</span>
-    <div class="seg" style="grid-template-columns: repeat(${types.length}, minmax(0, 1fr))">
+    <div class="seg" style="grid-template-columns: repeat(${types.length <= 4 ? types.length : Math.ceil(types.length / 2)}, minmax(0, 1fr))">
       ${types.map(([k, l]) => `<button aria-pressed="${t.type === k}" data-act="trig" data-v="${k}">${l}</button>`).join('')}
     </div>`;
   if (t.type === 'time') {
@@ -1608,12 +1612,22 @@ function autoEditorHTML() {
         <button data-act="hum" data-dir="5" aria-label="${L('Øk', 'Raise')}" ${t.above >= 95 ? 'disabled' : ''}>+</button></span></div>
       ${vents[0]?.humidity != null ? `<span class="note">${L('Nå', 'Now')}: ${Math.round(vents[0].humidity)} %</span>` : ''}`;
   }
+  if (t.type === 'arrive' || t.type === 'leave') {
+    html += `<span class="note">${t.type === 'arrive' ? L('Starter når du kommer hjem (telefonen din kobler seg til hjemme).', 'Starts when you get home (your phone is detected at home).') : L('Starter når du har dratt hjemmefra (alle registrerte telefoner er borte).', 'Starts when you have left home (all registered phones are away).')}</span>`;
+  }
   if (t.type === 'button') {
     const be = entity(t.entity) || buttons[0];
     if (buttons.length > 1) html += `<div class="chips">${buttons.map((e) => `<button class="chip" aria-pressed="${t.entity === e.key}" data-act="trig-entity" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>`;
     html += `<span class="note">${L('Velg trykket som skal starte automasjonen:', 'Choose the press that starts the automation:')}</span><div class="btn-events">${be.events.map((ev) => `<button class="chip" aria-pressed="${t.event === ev}" data-act="trig-event" data-v="${esc(ev)}">${esc(eventLabel(ev))}</button>`).join('')}</div>`;
   }
-  if (t.type === 'light' || t.type === 'humidity' || t.type === 'button') {
+  if (pres && !['arrive', 'leave'].includes(t.type)) {
+    const pv = a.presence || '';
+    html += `<span class="field-label">${L('Bare hvis', 'Only if')}</span>
+      <div class="seg" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
+        ${[['', L('Uansett', 'Always')], ['home', L('Jeg er hjemme', 'I’m home')], ['away', L('Jeg er borte', 'I’m away')]].map(([v, l]) => `<button aria-pressed="${pv === v}" data-act="auto-presence" data-v="${v}">${l}</button>`).join('')}
+      </div>`;
+  }
+  if (['light', 'humidity', 'button', 'arrive', 'leave'].includes(t.type)) {
     html += `<div class="row between"><span class="status">${L('Bare i et tidsrom', 'Only within a time window')}</span>
         <button class="switch teal" role="switch" aria-checked="${!!a.window}" aria-label="${L('Bare i et tidsrom', 'Only within a time window')}" data-act="window"></button></div>
       ${a.window ? `<div class="window"><input class="input time sm" type="time" value="${esc(a.window.from)}" data-field="win-from" aria-label="${L('Fra', 'From')}"><span>${L('til', 'to')}</span><input class="input time sm" type="time" value="${esc(a.window.to)}" data-field="win-to" aria-label="${L('Til', 'To')}"></div>` : ''}`;
@@ -1766,7 +1780,7 @@ function openAuto(id) {
   const a = id ? S.m.automations.find((x) => x.id === id) : null;
   const firstScene = S.m.scenes[0];
   if (a) {
-    S.adraft = JSON.parse(JSON.stringify({ id: a.id, trigger: a.trigger, window: a.window, days: a.days, action: a.action, revert_after: a.revert_after || 0 }));
+    S.adraft = JSON.parse(JSON.stringify({ id: a.id, trigger: a.trigger, window: a.window, days: a.days, action: a.action, revert_after: a.revert_after || 0, presence: a.presence || null }));
   } else {
     S.adraft = { id: null, trigger: { type: 'time', at: '22:00', offset: 0 }, window: null, days: [1, 2, 3, 4, 5, 6, 7], action: firstScene ? { type: 'scene', scene_id: firstScene.id } : { type: 'lights_off' }, revert_after: 0 };
   }
@@ -2050,9 +2064,11 @@ function act(a, ds) {
       if (ds.v === 'light') { t.entity = t.entity && entity(t.entity)?.kind === 'light' ? t.entity : m.entities.find((e) => e.kind === 'light')?.key; t.to = t.to || 'on'; }
       if (ds.v === 'humidity') { t.entity = m.entities.find((e) => e.kind === 'vent')?.key; t.above = t.above || 70; }
       if (ds.v === 'button') { const b = m.entities.find((e) => e.kind === 'button' && e.events.length); t.entity = t.entity && entity(t.entity)?.kind === 'button' ? t.entity : b?.key; t.event = entity(t.entity)?.events.includes(t.event) ? t.event : entity(t.entity)?.events[0]; }
-      if (!['light', 'humidity', 'button'].includes(ds.v)) S.adraft.window = null;
+      if (!['light', 'humidity', 'button', 'arrive', 'leave'].includes(ds.v)) S.adraft.window = null;
+      if (['arrive', 'leave'].includes(ds.v)) S.adraft.presence = null;
       return render();
     }
+    case 'auto-presence': S.adraft.presence = ds.v || null; return render();
     case 'trig-entity': {
       const t = S.adraft.trigger;
       t.entity = ds.key;
@@ -2113,6 +2129,7 @@ function act(a, ds) {
         : t.type === 'light' ? { type: 'light', entity: t.entity, to: t.to }
         : t.type === 'humidity' ? { type: 'humidity', entity: t.entity, above: t.above }
         : t.type === 'button' ? { type: 'button', entity: t.entity, event: t.event }
+        : t.type === 'arrive' || t.type === 'leave' ? { type: t.type }
         : { type: t.type, offset: t.offset || 0 };
       const action = ad.action.type === 'set'
         ? { type: 'set', values: Object.fromEntries(Object.keys(ad.set.include).filter((k) => ad.set.include[k]).map((k) => [k, ad.set.values[k]])) }
@@ -2121,7 +2138,7 @@ function act(a, ds) {
       const steps = action.type === 'set' && ['time', 'sunset', 'sunrise'].includes(t.type)
         ? (ad.steps || []).map((st) => ({ trigger: { type: 'time', at: st.at }, action: { type: 'set', values: Object.fromEntries(keys.map((k) => [k, st.set.values[k] ?? action.values[k]])) } }))
         : [];
-      cmd({ type: 'auto_save', automation: { id: ad.id, trigger, window: ad.window, days: ad.days, action, revert_after: steps.length ? 0 : ad.revert_after, steps } }).then((r) => {
+      cmd({ type: 'auto_save', automation: { id: ad.id, trigger, window: ad.window, days: ad.days, action, revert_after: steps.length ? 0 : ad.revert_after, steps, presence: ad.presence || null } }).then((r) => {
         if (!r.ok) return;
         S.adraft = null;
         S.tab = 'auto';

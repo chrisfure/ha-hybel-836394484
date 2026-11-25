@@ -31,7 +31,7 @@ const GJEST = [
     st('sensor.demo_temperatur', '20.4', { friendly_name: 'Demo temperatur', device_class: 'temperature', unit_of_measurement: '°C' }),
     st('media_player.demo_hoyttaler', 'idle', { friendly_name: 'Demo høyttaler', volume_level: 0.2 })
 ];
-const states = new Map([['ai_task.claude_ai_task', { entity_id: 'ai_task.claude_ai_task', state: 'unknown', attributes: { friendly_name: 'Claude AI Task' } }], ...(process.env.MOCK_SET === 'gjest' ? GJEST : HYBEL).map((s) => [s.entity_id, s])]);
+const states = new Map([['device_tracker.leietaker_mobil', { entity_id: 'device_tracker.leietaker_mobil', state: 'home', attributes: { friendly_name: 'Leietaker mobil' } }], ['ai_task.claude_ai_task', { entity_id: 'ai_task.claude_ai_task', state: 'unknown', attributes: { friendly_name: 'Claude AI Task' } }], ...(process.env.MOCK_SET === 'gjest' ? GJEST : HYBEL).map((s) => [s.entity_id, s])]);
 export const calls = [];
 
 const clients = new Set();

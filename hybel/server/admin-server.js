@@ -42,7 +42,7 @@ export function startAdminServer({ engine, ha, webRoot, port, tenantHub, devOpen
     const list = [];
     for (const [id, st] of ha.states) {
       const domain = id.split('.')[0];
-      if (!['light', 'climate', 'binary_sensor', 'event'].includes(domain)) continue;
+      if (!['light', 'climate', 'binary_sensor', 'event', 'device_tracker', 'person'].includes(domain)) continue;
       if (domain === 'event' && !(st.attributes?.event_types || []).some((t) => /press|click|single|double/i.test(t))) continue;
       const a = st.attributes || {};
       let kind = null;
@@ -157,6 +157,12 @@ export function startAdminServer({ engine, ha, webRoot, port, tenantHub, devOpen
       if (p === '/api/admin/advisor-test' && req.method === 'POST') {
         try {
           await engine.advisor.run('no', false, 'landlord');
+          return sendJson(res, 200, { ok: true, state: engine.adminView({ tenant_clients: tenantHub.size }) });
+        } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+      }
+      if (p === '/api/admin/presence' && req.method === 'POST') {
+        try {
+          engine.setPresence((await readJson(req)).entities);
           return sendJson(res, 200, { ok: true, state: engine.adminView({ tenant_clients: tenantHub.size }) });
         } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
       }

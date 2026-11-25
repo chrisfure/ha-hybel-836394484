@@ -486,6 +486,9 @@ export class Engine extends EventEmitter {
       const off = Math.round(Number(t.offset) || 0);
       if (off < -180 || off > 180) throw new Error('Forskyvningen må være innenfor ±3 timer');
       trigger = { type: t.type, offset: off };
+    } else if (t.type === 'arrive' || t.type === 'leave') {
+      if (!this.presenceIds().length) throw new Error('Hjemme/borte er ikke satt opp av utleier');
+      trigger = { type: t.type };
     } else if (t.type === 'light') {
       const e = this.byKey(t.entity);
       if (!e || e.kind !== 'light') throw new Error('Velg et lys');
@@ -507,7 +510,7 @@ export class Engine extends EventEmitter {
     } else throw new Error('Velg når automasjonen skal kjøre');
 
     let window = null;
-    if (input.window && ['light', 'humidity', 'button'].includes(trigger.type)) {
+    if (input.window && ['light', 'humidity', 'button', 'arrive', 'leave'].includes(trigger.type)) {
       if (!isTime(input.window.from) || !isTime(input.window.to)) throw new Error('Ugyldig tidsrom');
       window = { from: input.window.from, to: input.window.to };
     }
@@ -551,7 +554,13 @@ export class Engine extends EventEmitter {
         return { trigger: { type: 'time', at: st.trigger.at }, action: { type: 'set', values } };
       });
     }
-    return { trigger, window, days, action, revert_after: steps.length ? 0 : revert, steps };
+    // Betingelse: bare når noen er hjemme / når ingen er hjemme.
+    let presence = null;
+    if (['home', 'away'].includes(input.presence) && !['arrive', 'leave'].includes(trigger.type)) {
+      if (!this.presenceIds().length) throw new Error('Hjemme/borte er ikke satt opp av utleier');
+      presence = input.presence;
+    }
+    return { trigger, window, days, action, revert_after: steps.length ? 0 : revert, steps, presence };
   }
 
   // Faste automasjoner for en lysknapp, satt opp av utleier: opp = på, ned = av, hold = dim.
@@ -592,6 +601,54 @@ export class Engine extends EventEmitter {
     }
     this.markIfPassed(auto);
     this.store.save();
+  }
+
+  // ---------- hjemme/borte ----------
+  // Utleier velger device_tracker/person for leietakerens telefon. Nullstilles ved leietakerbytte.
+  presenceIds() {
+    return (this.data.presence?.entities || []).filter((id) => this.ha.states.has(id));
+  }
+
+  // true = noen hjemme, false = alle borte, null = vet ikke (ingen gyldige målinger).
+  presenceHome() {
+    const ids = this.presenceIds();
+    const known = ids.map((id) => this.ha.states.get(id)?.state).filter((s) => s && !['unknown', 'unavailable'].includes(s));
+    if (!known.length) return null;
+    return known.some((s) => s === 'home');
+  }
+
+  presenceOk(auto) {
+    if (!auto.presence) return true;
+    const h = this.presenceHome();
+    if (h === null) return true; // ingen info – ikke stopp automasjonen
+    return auto.presence === 'home' ? h : !h;
+  }
+
+  setPresence(ids) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter((id) => /^(device_tracker|person)\.[a-z0-9_]+$/.test(id)))].slice(0, 5);
+    this.data.presence = { entities: list, last: null };
+    this.data.presence.last = this.presenceHome();
+    this.store.save();
+    this.changed();
+  }
+
+  onPresence() {
+    const d = this.data;
+    const now = this.presenceHome();
+    const before = d.presence?.last ?? null;
+    if (now === null || now === before) return;
+    d.presence.last = now;
+    this.store.save();
+    this.changed();
+    if (before === null) return; // første kjente verdi – ingen overgang
+    const type = now ? 'arrive' : 'leave';
+    const nowD = new Date();
+    for (const auto of this.allAutomations()) {
+      if (!auto.enabled || auto.trigger.type !== type) continue;
+      if (!auto.days.includes(isoDay(nowD)) || !this.inWindow(auto, nowD)) continue;
+      if (Date.now() - (d.auto_last[auto.id] || 0) < 60000) continue;
+      this.fire(auto, type);
+    }
   }
 
   // Hvert tidspunkt i en automasjon som egen «enhet» med egen kjørelogg (id, id#1, id#2 …).
@@ -699,6 +756,8 @@ export class Engine extends EventEmitter {
     else if (t.type === 'sunset' || t.type === 'sunrise') when = `${t.type === 'sunset' ? 'solnedgang' : 'soloppgang'}${t.offset ? ` ${t.offset > 0 ? '+' : ''}${t.offset} min` : ''}`;
     else if (t.type === 'light') when = `${label(t.entity_id)} slås ${t.to === 'on' ? 'på' : 'av'}`;
     else if (t.type === 'button') when = `${label(t.entity_id)}: ${t.event}`;
+    else if (t.type === 'arrive') when = 'noen kommer hjem';
+    else if (t.type === 'leave') when = 'alle har dratt';
     else when = `luftfuktighet over ${t.above} %`;
     const a = auto.action;
     const what = a.type === 'scene' ? `scene ${this.ensureScenes().find((s) => s.id === a.scene_id)?.name || '(slettet)'}`
@@ -710,7 +769,8 @@ export class Engine extends EventEmitter {
       : `varme ${a.value}°`;
     const more = (auto.steps || []).map((st) => `, kl. ${st.trigger.at}: styr ${Object.entries(st.action.values).map(([id, v]) => `${label(id)} ${typeof v === 'object' ? `${v.mode} ${v.temp ?? ''}` : v}`).join(', ')}`).join('');
     const vals = a.type === 'set' && auto.steps?.length ? ` (${Object.values(a.values).map((v) => (typeof v === 'object' ? `${v.mode} ${v.temp ?? ''}` : v)).join(', ')})` : '';
-    return `${when}: ${what}${vals}${more}${auto.revert_after ? ` (gjør om etter ${auto.revert_after} min)` : ''}`;
+    const cond = auto.presence === 'home' ? ' (bare når noen er hjemme)' : auto.presence === 'away' ? ' (bare når ingen er hjemme)' : '';
+    return `${when}${cond}: ${what}${vals}${more}${auto.revert_after ? ` (gjør om etter ${auto.revert_after} min)` : ''}`;
   }
 
   // Ett dimmetrinn for hvert lys. Holdes knappen inne, gjentas trinnet til knappen slippes (maks 8 sek).
@@ -778,6 +838,7 @@ export class Engine extends EventEmitter {
         const due = this.dueToday(u, now);
         if (due == null || now.getTime() < due || now.getTime() - due > RUN_WINDOW_MS) continue;
         d.auto_runs[u.id] = today;
+        if (!this.presenceOk(auto)) { log.info('Automasjon hoppet over (hjemme/borte):', this.describeAutomation(u)); continue; }
         await this.fire(u, 'tid');
       }
     }
@@ -796,7 +857,7 @@ export class Engine extends EventEmitter {
     for (const auto of this.allAutomations()) {
       const t = auto.trigger;
       if (!auto.enabled || t.entity_id !== entityId) continue;
-      if (!auto.days.includes(isoDay(now)) || !this.inWindow(auto, now)) continue;
+      if (!auto.days.includes(isoDay(now)) || !this.inWindow(auto, now) || !this.presenceOk(auto)) continue;
       const cooldown = t.type === 'button' ? 800 : t.type === 'light' ? 3000 : STATE_COOLDOWN_MS;
       if (Date.now() - (d.auto_last[auto.id] || 0) < cooldown) continue;
       let hit = false;
@@ -933,7 +994,7 @@ export class Engine extends EventEmitter {
       ? { type: 'set', values: this.toKeys(Object.fromEntries(this.actionEntities(a.action).map((id) => [id, a.action.value]))) }
       : { ...a.action };
     const steps = (a.steps || []).map((st) => ({ trigger: { ...st.trigger }, action: { type: 'set', values: this.toKeys(st.action.values) } }));
-    return { id: a.id, enabled: a.enabled, fixed: Boolean(a.fixed), trigger: t, window: a.window || null, days: a.days, action, revert_after: a.revert_after || 0, steps };
+    return { id: a.id, enabled: a.enabled, fixed: Boolean(a.fixed), trigger: t, window: a.window || null, days: a.days, action, revert_after: a.revert_after || 0, steps, presence: a.presence || null };
   }
 
   tenantView() {
@@ -943,6 +1004,7 @@ export class Engine extends EventEmitter {
       build: BUILD,
       connected: this.ha.connected,
       can_edit: d.tenant_can_edit_scenes,
+      presence: { enabled: this.presenceIds().length > 0, home: this.presenceHome() },
       pairing: this.pairing.view(),
       icons: ICONS,
       revert_options: REVERT_OPTIONS,
@@ -1006,6 +1068,7 @@ export class Engine extends EventEmitter {
       }),
       limits: d.limits,
       advisor: this.advisor.adminView(),
+      presence: { entities: (d.presence?.entities || []).map((id) => ({ entity_id: id, name: this.ha.states.get(id)?.attributes?.friendly_name || id, state: this.ha.states.get(id)?.state ?? 'finnes ikke' })), home: this.presenceHome() },
       tenant_can_edit_scenes: d.tenant_can_edit_scenes,
       outdoor: { set: d.outdoor_sensor || '', used: this.stats.outdoorSensor() },
       stat_sensors: d.stat_sensors || [],
@@ -1120,6 +1183,7 @@ export class Engine extends EventEmitter {
     const d = this.data;
     d.scenes = null;
     d.automations = [];
+    d.presence = { entities: [], last: null }; // ny leietaker – utleier velger telefon på nytt
     d.auto_runs = {};
     d.auto_last = {};
     d.reverts = [];
@@ -1153,6 +1217,7 @@ export class Engine extends EventEmitter {
 
   onState(entityId, newState, oldState) {
     if (entityId === 'sun.sun') this.recordSun();
+    if (this.data.presence?.entities?.includes(entityId)) this.onPresence();
     this.pairing?.onState(entityId, newState);
     if (/permit_join$/.test(entityId)) this.changed();
     if (this.data.entities.some((e) => e.enabled && e.now_sensor === entityId)) this.changed();

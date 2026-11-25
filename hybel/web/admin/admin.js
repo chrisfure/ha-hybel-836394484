@@ -162,9 +162,10 @@ function replaceHTML(e) {
 function pickerHTML(kind) {
   if (!A.cand) return `<div class="picker"><p class="help">Henter enheter …</p></div>`;
   const q = A.q.trim().toLowerCase();
-  const taken = new Set(kind === 'entity' ? A.cfg.entities.map((e) => e.entity_id) : A.cfg.alerts.entities);
+  const taken = new Set(kind === 'entity' ? A.cfg.entities.map((e) => e.entity_id) : kind === 'presence' ? (A.st.presence?.entities || []).map((x) => x.entity_id) : A.cfg.alerts.entities);
+  const pres = (c) => c.domain === 'device_tracker' || c.domain === 'person';
   const list = A.cand.entities
-    .filter((c) => (kind === 'entity' ? c.domain !== 'binary_sensor' : c.domain === 'binary_sensor'))
+    .filter((c) => (kind === 'entity' ? c.domain !== 'binary_sensor' && !pres(c) : kind === 'presence' ? pres(c) : c.domain === 'binary_sensor'))
     .filter((c) => !taken.has(c.entity_id))
     .filter((c) => !q || `${c.name} ${c.entity_id} ${c.area}`.toLowerCase().includes(q))
     .slice(0, 80);
@@ -491,6 +492,17 @@ function contractPanel() {
     <p class="help">Når du sender, regnes kontrakten som godtatt av deg. Leietaker får pushvarsel, leser kontrakten i appen og godtar den. Tidspunkt og innlogget e-post lagres i PDF-en.</p>`;
   return h + bankidHelp() + `</section>`;
 }
+// Hjemme/borte: hvilken telefon (device_tracker/person) som viser om leietaker er hjemme.
+function presencePanel() {
+  const P = A.st.presence || { entities: [] };
+  const st = (s) => (s === 'home' ? 'hjemme' : s === 'not_home' ? 'borte' : s);
+  return `<section class="panel soft"><div class="panel-head"><h2>Hjemme/borte</h2>${P.entities.length ? `<span>${P.home === true ? 'Hjemme' : P.home === false ? 'Borte' : 'Ukjent'}</span>` : ''}</div>
+    <p class="help">Velg leietakerens telefon (device_tracker eller person). Da kan leietaker lage automasjoner for «når jeg kommer hjem», «når jeg drar» og «bare når jeg er hjemme». Med flere telefoner regnes hybelen som tom når alle er borte. Nullstilles ved leietakerbytte. Leietaker bør vite om og godta dette.</p>
+    ${P.entities.map((x) => `<div class="pres-row"><span><strong>${esc(x.name)}</strong><span class="mono">${esc(x.entity_id)} · ${esc(st(x.state))}</span></span><button class="sbtn" data-act="pres-remove" data-id="${esc(x.entity_id)}">Fjern</button></div>`).join('')}
+    ${A.picker === 'presence' ? pickerHTML('presence') : `<button class="add" data-act="open-picker" data-kind="presence">+ Velg telefon</button>`}
+  </section>`;
+}
+
 function bankidHelp() {
   return `<details class="eco-set"><summary>Signere med BankID?</summary><p class="help">Godkjenning i appen er en enkel elektronisk signatur med tidsstempel og innlogget e-post. Vil dere ha BankID: last ned PDF-en, send den til signering i en BankID-tjeneste (f.eks. Posten/Digipost Signering), og last opp den signerte PDF-en under Dokumenter i Leieforhold.</p></details>`;
 }
@@ -774,6 +786,7 @@ function resetPanel() {
     <p class="help">Inneholder alle fakturaer, årsoversikter, sjekklister (PDF), dokumenter, bilder og meldinger.</p>
     ${arch.length ? `<span class="help" style="margin-top:8px"><strong>Tidligere leieforhold</strong></span>${arch.map((a) => `<a class="sbtn" href="api/admin/archive/${a.i}.zip" download>${esc(a.tenant || 'Leietaker')} · ${esc(a.start ? fmtDate(a.start) : '')}${a.start ? ' – ' : ''}${esc(fmtDate(a.end || a.at))}</a>`).join('')}` : ''}
   </section>
+  ${presencePanel()}
   <section class="panel soft"><div class="panel-head"><h2>Leietakerbytte</h2></div>
     <p class="help">Sletter leietakerens scener og automasjoner og lager nye forslag. Kontrakt, betalinger, meldinger og sjekklister flyttes til «Tidligere leieforhold» over. Last gjerne ned arkivet først. Husk å fjerne forrige leietaker i Cloudflare Access og legge inn den nye.</p>
     <button class="danger ${A.confirmReset ? 'confirm' : ''}" data-act="tenant-reset">${A.confirmReset ? 'Trykk igjen for å bekrefte' : 'Klargjør for ny leietaker'}</button>
@@ -964,10 +977,23 @@ document.addEventListener('click', async (ev) => {
     case 'pick': {
       const c = A.cand.entities.find((x) => x.entity_id === d.id);
       if (!c) return;
+      if (d.kind === 'presence') {
+        const ids = [...(A.st.presence?.entities || []).map((x) => x.entity_id), c.entity_id];
+        A.picker = null;
+        const r = await api('api/admin/presence', { method: 'POST', body: JSON.stringify({ entities: ids }) });
+        if (r.ok) A.st = r.state; else message(esc(r.error), true);
+        break;
+      }
       if (d.kind === 'entity') ents.push({ entity_id: c.entity_id, label: c.name.slice(0, 40), kind: c.kind, enabled: true, ...(c.kind === 'light' ? { min_pct: 1, max_pct: 100 } : {}), ...(c.kind === 'heat' || c.kind === 'climate' ? { min_temp: c.kind === 'climate' ? 16 : A.cfg.limits.heat_min, max_temp: c.kind === 'climate' ? 26 : A.cfg.limits.heat_max } : {}) });
       else A.cfg.alerts.entities.push(c.entity_id);
       A.picker = null;
       setDirty();
+      break;
+    }
+    case 'pres-remove': {
+      const ids = (A.st.presence?.entities || []).map((x) => x.entity_id).filter((x) => x !== d.id);
+      const r = await api('api/admin/presence', { method: 'POST', body: JSON.stringify({ entities: ids }) });
+      if (r.ok) A.st = r.state; else message(esc(r.error), true);
       break;
     }
     case 'safety-add': A.cfg.info.safety = [...(A.cfg.info.safety || []), d.id]; A.picker = null; setDirty(); break;

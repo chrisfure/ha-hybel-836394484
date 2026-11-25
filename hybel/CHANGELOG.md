@@ -1,5 +1,11 @@
 # Endringslogg
 
+## 0.22.0
+
+- Hjemme/borte: under «Hjemme/borte» på utleiersiden velger du leietakerens telefon (device_tracker eller person – én eller flere). Da kan leietaker lage automasjoner som starter «Når du kommer hjem» eller «Når du drar», og sette «Bare hvis jeg er hjemme / borte» på andre automasjoner. Med flere telefoner regnes hybelen som tom når alle er borte.
+- Ingenting er valgt som standard, og valget nullstilles ved leietakerbytte.
+- Kontraktsmalen nevner hjemme-registrering når den er slått på, og sparetips kan foreslå automasjoner for når leietaker drar eller kommer hjem.
+
 ## 0.21.3
 
 - Sparetips: forslag med ugyldige verdier forkastes i stedet for å bli rettet stille, og tidspunkt som ikke endrer noe tas bort.
