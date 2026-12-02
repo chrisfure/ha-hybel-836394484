@@ -1,5 +1,12 @@
 # Endringslogg
 
+## 0.23.0
+
+- Ny seksjon «Automasjoner» på utleiersiden: se alle automasjoner i hybelen (også leietakers), slå av/på, endre, teste, slette og lage nye.
+- «Standard for nye leietakere»: automasjoner du merker slik legges inn igjen når hybelen tilbakestilles til ny leietaker. Standarder som bruker hjemme/borte legges inn avslått til ny telefon er valgt.
+- Gradvis lys: ny handling som endrer lysstyrken jevnt over tid (1–60 min), f.eks. fra av til 27 % i løpet av 15 minutter. Stopper hvis leietaker endrer lyset selv underveis.
+- Automasjonsredigereren i hybelappen er ryddet: sammendrag øverst, valgfritt navn, nummererte steg (Når, Hva skal skje, Flere valg), kompakt enhetsliste, og sjeldne valg (dager, hjemme/borte, tidsrom, gjør om etter) samlet under «Flere valg».
+
 ## 0.22.0
 
 - Hjemme/borte: under «Hjemme/borte» på utleiersiden velger du leietakerens telefon (device_tracker eller person – én eller flere). Da kan leietaker lage automasjoner som starter «Når du kommer hjem» eller «Når du drar», og sette «Bare hvis jeg er hjemme / borte» på andre automasjoner. Med flere telefoner regnes hybelen som tom når alle er borte.

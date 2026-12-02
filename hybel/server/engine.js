@@ -29,7 +29,8 @@ export const ICONS = ['home', 'pot', 'drop', 'sofa', 'book', 'moon', 'door', 'su
 export const CLIMATE_MODES = ['off', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only'];
 const MAX_SCENES = 16;
 const MAX_AUTOMATIONS = 30;
-const MAX_STEPS = 5; // ekstra tidspunkt per automasjon
+const MAX_STEPS = 5;
+const FADE_MINUTES = [0, 1, 2, 5, 10, 15, 20, 30, 45, 60]; // ekstra tidspunkt per automasjon
 const RUN_WINDOW_MS = 10 * 60000;
 const STATE_COOLDOWN_MS = 10 * 60000;
 const REVERT_OPTIONS = [0, 5, 10, 15, 30, 60, 120, 240];
@@ -129,7 +130,7 @@ export class Engine extends EventEmitter {
   }
 
   byKey(key) {
-    return this.enabled().find((e) => keyOf(e.entity_id) === key);
+    return this.enabled().find((e) => keyOf(e.entity_id) === key || e.entity_id === key);
   }
 
   byId(id) {
@@ -530,6 +531,15 @@ export class Engine extends EventEmitter {
       const step = Number(a.step);
       if (![5, 10, 20].includes(step)) throw new Error('Ugyldig trinn');
       action = { type: 'dim', entities: ids, dir: a.dir, step };
+    } else if (a.type === 'fade') {
+      // Gradvis lys: fra nåværende lysstyrke til «to» % over «minutes» minutter.
+      const ids = [...new Set((a.entities || []).map((k) => this.byKey(k)).filter((e) => e && e.kind === 'light').map((e) => e.entity_id))];
+      if (!ids.length) throw new Error('Velg minst ett lys');
+      const to = Math.round(Number(a.to));
+      if (!(to >= 0 && to <= 100)) throw new Error('Ugyldig lysstyrke');
+      const minutes = Math.round(Number(a.minutes));
+      if (!FADE_MINUTES.includes(minutes)) throw new Error('Ugyldig varighet');
+      action = { type: 'fade', entities: ids, to, minutes };
     } else if (a.type === 'set') {
       const values = this.valuesFromKeys(a.values);
       if (!Object.keys(values).length) throw new Error('Velg minst én enhet automasjonen skal styre');
@@ -560,7 +570,8 @@ export class Engine extends EventEmitter {
       if (!this.presenceIds().length) throw new Error('Hjemme/borte er ikke satt opp av utleier');
       presence = input.presence;
     }
-    return { trigger, window, days, action, revert_after: steps.length ? 0 : revert, steps, presence };
+    const name = String(input.name ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 40);
+    return { name, trigger, window, days, action, revert_after: steps.length || action.type === 'fade' ? 0 : revert, steps, presence };
   }
 
   // Faste automasjoner for en lysknapp, satt opp av utleier: opp = på, ned = av, hold = dim.
@@ -586,7 +597,7 @@ export class Engine extends EventEmitter {
     return [...fixed, ...this.data.automations.filter((a) => !(a.trigger.type === 'button' && taken.has(`${a.trigger.entity_id}|${a.trigger.event}`)))];
   }
 
-  saveAutomation(input) {
+  saveAutomation(input, { landlord = false } = {}) {
     const d = this.data;
     const clean = this.validateAutomation(input);
     if (clean.trigger.type === 'button' && this.fixedAutomations().some((f) => f.trigger.entity_id === clean.trigger.entity_id && f.trigger.event === clean.trigger.event)) {
@@ -597,10 +608,81 @@ export class Engine extends EventEmitter {
     else {
       if (d.automations.length >= MAX_AUTOMATIONS) throw new Error(`Du kan ha maks ${MAX_AUTOMATIONS} automasjoner`);
       auto = { id: newId(), enabled: true, ...clean };
+      if (landlord) auto.by_landlord = true;
       d.automations.push(auto);
+    }
+    // Standard: utleier kan gjøre en automasjon til standard. Den tas vare på og legges inn igjen for nye leietakere.
+    if (landlord && input.default !== undefined) {
+      d.default_automations = (d.default_automations || []).filter((x) => x.id !== auto.id);
+      auto.default = Boolean(input.default);
+      if (auto.default) d.default_automations.push(JSON.parse(JSON.stringify({ ...auto, enabled: true })));
+    } else if (landlord && auto.default) {
+      d.default_automations = (d.default_automations || []).map((x) => (x.id === auto.id ? JSON.parse(JSON.stringify({ ...auto, enabled: true })) : x));
     }
     this.markIfPassed(auto);
     this.store.save();
+    return auto;
+  }
+
+  deleteAutomation(id, { landlord = false } = {}) {
+    const d = this.data;
+    d.automations = d.automations.filter((a) => a.id !== id);
+    if (landlord) d.default_automations = (d.default_automations || []).filter((x) => x.id !== id);
+    for (const k of Object.keys(d.auto_runs)) if (k === id || k.startsWith(`${id}#`)) delete d.auto_runs[k];
+    d.reverts = (d.reverts || []).filter((r) => r.auto_id !== id);
+    this.stopFade(id);
+    this.store.save();
+  }
+
+  // ---------- gradvis lys ----------
+  // Lagres i data.fades så de fortsetter etter omstart. Kjøres fra tick (hvert 20. sek).
+  startFade(auto) {
+    const a = auto.action;
+    const d = this.data;
+    const now = Date.now();
+    const lights = {};
+    for (const id of a.entities) {
+      const e = this.byId(id);
+      if (!e) continue;
+      const cur = this.currentValue(e) ?? 0;
+      if (a.to < cur || a.to > cur || a.minutes === 0) lights[id] = { from: cur, last: cur };
+    }
+    d.fades = (d.fades || []).filter((f) => f.auto_id !== auto.id && !Object.keys(lights).some((id) => f.lights[id]));
+    if (!Object.keys(lights).length) return;
+    d.fades.push({ auto_id: auto.id, start: now, end: now + a.minutes * 60000, to: a.to, lights });
+    this.store.save();
+    return this.runFades();
+  }
+
+  stopFade(autoId) {
+    const d = this.data;
+    if (!(d.fades || []).length) return;
+    d.fades = d.fades.filter((f) => f.auto_id !== autoId);
+  }
+
+  async runFades() {
+    const d = this.data;
+    if (!(d.fades || []).length) return;
+    const now = Date.now();
+    const values = {};
+    for (const f of d.fades) {
+      const p = f.end <= f.start ? 1 : Math.min(1, (now - f.start) / (f.end - f.start));
+      for (const [id, l] of Object.entries(f.lights)) {
+        const e = this.byId(id);
+        if (!e) { delete f.lights[id]; continue; }
+        const cur = this.currentValue(e) ?? 0;
+        // Har noen endret lyset selv underveis, stopper vi for det lyset.
+        if (l.last != null && Math.abs(cur - l.last) > 4 && now - f.start > 30000) { delete f.lights[id]; continue; }
+        let v = Math.round(l.from + (f.to - l.from) * p);
+        if (f.to > 0 && v < 1) v = 1;
+        if (p < 1 && f.to === 0 && v < 1) v = 1; // slå ikke av før til slutt
+        if (v !== l.last || p >= 1) { values[id] = v; l.last = v; }
+        if (p >= 1) delete f.lights[id];
+      }
+    }
+    d.fades = d.fades.filter((f) => Object.keys(f.lights).length);
+    this.store.save();
+    if (Object.keys(values).length) await this.applyValues(values).catch((err) => log.warn('Gradvis lys feilet:', err.message));
   }
 
   // ---------- hjemme/borte ----------
@@ -713,7 +795,7 @@ export class Engine extends EventEmitter {
     // «Slå av alle» hopper over lys utleier har tatt ut (f.eks. utelys).
     if (action.type === 'lights_off') return this.enabled().filter((e) => e.kind === 'light' && e.all_off !== false).map((e) => e.entity_id);
     if (action.type === 'set') return Object.keys(action.values || {});
-    if (action.type === 'dim') return action.entities || [];
+    if (action.type === 'dim' || action.type === 'fade') return action.entities || [];
     if (action.type === 'heat') return this.enabled().filter((e) => e.kind === 'heat').map((e) => e.entity_id);
     return [];
   }
@@ -738,6 +820,7 @@ export class Engine extends EventEmitter {
     if (a.type === 'lights_off') return this.applyValues(Object.fromEntries(this.actionEntities(a).map((id) => [id, 0])));
     if (a.type === 'set') return this.applyValues(this.cleanValues(a.values));
     if (a.type === 'dim') return this.startDim(auto);
+    if (a.type === 'fade') return this.startFade(auto);
     if (a.type === 'light_on' || a.type === 'light_off') {
       // Slå på uten lysstyrke, så lyset kommer tilbake slik det var sist.
       const ids = a.entities.filter((id) => this.byId(id));
@@ -764,13 +847,14 @@ export class Engine extends EventEmitter {
       : a.type === 'lights_off' ? 'slå av alle lys'
       : a.type === 'set' ? `styr ${Object.keys(a.values).map(label).join(', ')}`
       : a.type === 'dim' ? `dim ${a.entities.map(label).join(', ')} ${a.dir === 'up' ? 'opp' : 'ned'}`
+      : a.type === 'fade' ? `${a.entities.map(label).join(', ')} gradvis til ${a.to} % over ${a.minutes} min`
       : a.type === 'light_on' ? `slå på ${a.entities.map(label).join(', ')}`
       : a.type === 'light_off' ? `slå av ${a.entities.map(label).join(', ')}`
       : `varme ${a.value}°`;
     const more = (auto.steps || []).map((st) => `, kl. ${st.trigger.at}: styr ${Object.entries(st.action.values).map(([id, v]) => `${label(id)} ${typeof v === 'object' ? `${v.mode} ${v.temp ?? ''}` : v}`).join(', ')}`).join('');
     const vals = a.type === 'set' && auto.steps?.length ? ` (${Object.values(a.values).map((v) => (typeof v === 'object' ? `${v.mode} ${v.temp ?? ''}` : v)).join(', ')})` : '';
     const cond = auto.presence === 'home' ? ' (bare når noen er hjemme)' : auto.presence === 'away' ? ' (bare når ingen er hjemme)' : '';
-    return `${when}${cond}: ${what}${vals}${more}${auto.revert_after ? ` (gjør om etter ${auto.revert_after} min)` : ''}`;
+    return `${auto.name ? `«${auto.name}» ` : ''}${when}${cond}: ${what}${vals}${more}${auto.revert_after ? ` (gjør om etter ${auto.revert_after} min)` : ''}`;
   }
 
   // Ett dimmetrinn for hvert lys. Holdes knappen inne, gjentas trinnet til knappen slippes (maks 8 sek).
@@ -950,10 +1034,7 @@ export class Engine extends EventEmitter {
         break;
       case 'auto_delete':
         this.requireEdit();
-        d.automations = d.automations.filter((a) => a.id !== cmd.id);
-        delete d.auto_runs[cmd.id];
-        d.reverts = (d.reverts || []).filter((r) => r.auto_id !== cmd.id);
-        this.store.save();
+        this.deleteAutomation(cmd.id);
         break;
       case 'auto_toggle': {
         this.requireEdit();
@@ -989,12 +1070,12 @@ export class Engine extends EventEmitter {
   publicAutomation(a) {
     const t = { ...a.trigger };
     if (t.entity_id) { t.entity = keyOf(t.entity_id); delete t.entity_id; }
-    const action = ['dim', 'light_on', 'light_off'].includes(a.action.type) ? { ...a.action, entities: a.action.entities.map(keyOf) }
+    const action = ['dim', 'light_on', 'light_off', 'fade'].includes(a.action.type) ? { ...a.action, entities: a.action.entities.map(keyOf) }
       : a.action.type === 'set' ? { type: 'set', values: this.toKeys(a.action.values) } : a.action.type === 'heat'
       ? { type: 'set', values: this.toKeys(Object.fromEntries(this.actionEntities(a.action).map((id) => [id, a.action.value]))) }
       : { ...a.action };
     const steps = (a.steps || []).map((st) => ({ trigger: { ...st.trigger }, action: { type: 'set', values: this.toKeys(st.action.values) } }));
-    return { id: a.id, enabled: a.enabled, fixed: Boolean(a.fixed), trigger: t, window: a.window || null, days: a.days, action, revert_after: a.revert_after || 0, steps, presence: a.presence || null };
+    return { id: a.id, name: a.name || '', enabled: a.enabled, fixed: Boolean(a.fixed), by_landlord: Boolean(a.by_landlord), trigger: t, window: a.window || null, days: a.days, action, revert_after: a.revert_after || 0, steps, presence: a.presence || null };
   }
 
   tenantView() {
@@ -1064,10 +1145,17 @@ export class Engine extends EventEmitter {
       build: BUILD,
       entities: d.entities.map((e) => {
         const st = this.state(e);
-        return { ...e, available: !unavailable(st), value: e.enabled ? this.currentValue(e) : null, friendly_name: st?.attributes?.friendly_name || e.entity_id };
+        return { ...e, available: !unavailable(st), value: e.enabled ? this.currentValue(e) : null, friendly_name: st?.attributes?.friendly_name || e.entity_id,
+          ...(e.kind === 'button' ? { events: buttonEvents(st) } : {}), ...(e.kind === 'climate' ? { modes: this.climateModes(e) } : {}), ...(e.kind === 'vent' ? { modes: this.ventModes() } : {}),
+          ...(e.kind === 'light' ? { dimmable: !((st?.attributes?.supported_color_modes || []).length === 1 && st.attributes.supported_color_modes[0] === 'onoff') } : {}) };
       }),
       limits: d.limits,
       advisor: this.advisor.adminView(),
+      automations: this.allAutomations().map((a) => ({ ...JSON.parse(JSON.stringify(a)), text: this.describeAutomation(a), default: Boolean(a.default) || (d.default_automations || []).some((x) => x.id === a.id) })),
+      default_automation_count: (d.default_automations || []).length,
+      scenes_list: this.ensureScenes().map((s) => ({ id: s.id, name: s.name })),
+      revert_options: REVERT_OPTIONS,
+      fade_minutes: FADE_MINUTES,
       presence: { entities: (d.presence?.entities || []).map((id) => ({ entity_id: id, name: this.ha.states.get(id)?.attributes?.friendly_name || id, state: this.ha.states.get(id)?.state ?? 'finnes ikke' })), home: this.presenceHome() },
       tenant_can_edit_scenes: d.tenant_can_edit_scenes,
       outdoor: { set: d.outdoor_sensor || '', used: this.stats.outdoorSensor() },
@@ -1076,7 +1164,6 @@ export class Engine extends EventEmitter {
       stat_order: d.stat_order || [],
       pairing: { enabled: d.pairing_enabled !== false, switch: this.pairing.switchId(), set: d.pairing_switch || '' },
       scenes: this.scenes().map((s) => ({ id: s.id, name: s.name, icon: s.icon, parts: Object.keys(this.sceneValues(s)).map((id) => labels.get(id) || id) })),
-      automations: this.allAutomations().map((a) => ({ id: a.id, enabled: a.enabled, fixed: Boolean(a.fixed), label: this.describeAutomation(a), days: a.days })),
       fixed_button: d.fixed_button || null,
       alerts: d.alerts,
       extras: this.extras.adminView(),
@@ -1182,7 +1269,11 @@ export class Engine extends EventEmitter {
     const base = defaultData();
     const d = this.data;
     d.scenes = null;
-    d.automations = [];
+    // Standard-automasjoner fra utleier legges inn igjen for neste leietaker.
+    // Standardautomasjoner legges inn igjen. Hjemme/borte nullstilles ved leietakerbytte, så slike
+    // automasjoner legges inn avslått til utleier har valgt ny telefon.
+    d.automations = (d.default_automations || []).map((x) => JSON.parse(JSON.stringify({ ...x, enabled: !(['arrive', 'leave'].includes(x.trigger?.type) || x.presence) })));
+    d.fades = [];
     d.presence = { entities: [], last: null }; // ny leietaker – utleier velger telefon på nytt
     d.auto_runs = {};
     d.auto_last = {};
@@ -1281,6 +1372,7 @@ export class Engine extends EventEmitter {
       this.changed();
     }
     await this.runReverts();
+    await this.runFades();
     await this.checkAutomations();
     this.checkOffline();
   }

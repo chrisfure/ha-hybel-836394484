@@ -160,6 +160,26 @@ export function startAdminServer({ engine, ha, webRoot, port, tenantHub, devOpen
           return sendJson(res, 200, { ok: true, state: engine.adminView({ tenant_clients: tenantHub.size }) });
         } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
       }
+      if (p === '/api/admin/automation' && req.method === 'POST') {
+        try {
+          const b = await readJson(req, 64 * 1024);
+          if (b.action === 'save') engine.saveAutomation(b.automation, { landlord: true });
+          else if (b.action === 'delete') engine.deleteAutomation(String(b.id || ''), { landlord: true });
+          else if (b.action === 'toggle') {
+            const a = engine.data.automations.find((x) => x.id === b.id);
+            if (!a) throw new Error('Fant ikke automasjonen');
+            a.enabled = Boolean(b.enabled);
+            if (a.enabled) engine.markIfPassed(a);
+            engine.store.save();
+          } else if (b.action === 'run') {
+            const a = engine.data.automations.find((x) => x.id === b.id);
+            if (!a) throw new Error('Fant ikke automasjonen');
+            await engine.fire(a, 'test');
+          } else throw new Error('Ukjent handling');
+          engine.changed();
+          return sendJson(res, 200, { ok: true, state: engine.adminView({ tenant_clients: tenantHub.size }) });
+        } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+      }
       if (p === '/api/admin/presence' && req.method === 'POST') {
         try {
           engine.setPresence((await readJson(req)).entities);

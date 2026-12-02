@@ -452,3 +452,34 @@ a.inv-row { color: inherit; text-decoration: none; }
 .step-dev { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .step-dev:first-of-type { border-top: 0; }
 .step-hint { margin: -4px 4px 8px; }
+
+/* Automasjonsredigerer (0.23) */
+.ae-summary { display: flex; gap: 10px; align-items: flex-start; background: var(--teal-soft); color: var(--teal-ink); border-radius: 18px; padding: 14px 16px; font-size: 14px; line-height: 1.4; margin-bottom: 12px; }
+.ae-summary svg { flex: none; margin-top: 2px; }
+.ae-summary strong { color: var(--ink); }
+.card.ae { gap: 12px; }
+.ae-h { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 700; color: var(--ink); }
+.ae-n { width: 24px; height: 24px; border-radius: 50%; background: var(--bg); color: var(--muted); font-size: 13px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.ae-more { width: 100%; border: 0; background: transparent; padding: 0; text-align: left; }
+.ae-more .ae-more-s { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.ae-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ae-chips .chip { min-height: 38px; padding: 0 12px; font-size: 13.5px; }
+.ae-devs { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.ae-dev { border-bottom: 1px solid var(--line); }
+.ae-dev-head { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: transparent; padding: 12px 0; text-align: left; color: var(--ink); }
+.ae-dev-head .t { display: block; font-size: 15px; font-weight: 600; }
+.ae-dev-head .s { display: block; font-size: 12.5px; color: var(--muted); }
+.ae-check { width: 24px; height: 24px; border-radius: 8px; border: 2px solid var(--line-strong); display: inline-flex; align-items: center; justify-content: center; flex: none; color: #fff; }
+.ae-dev.on .ae-check { background: var(--btn); border-color: var(--btn); }
+.ae-dev-ctl { padding: 0 0 12px 36px; }
+.ae-dev-ctl .light { padding: 0; border: 0; }
+.ae-step { margin-top: 4px; border-left: 3px solid var(--teal-soft); padding: 4px 0 4px 12px; display: flex; flex-direction: column; gap: 10px; }
+.ae-step-head { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+.ae-step-head .input { width: auto; }
+.ae-step-head .tool-btn { margin-left: auto; }
+.ae-step-dev .t { display: block; font-size: 13px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+.ae-step-dev .light { padding: 0; border: 0; }
+.ae-add { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; }
+.fade-range { width: 100%; accent-color: var(--btn); height: 32px; }
+.fade-out { color: var(--ink); margin-left: 4px; }
+.ae-actions { gap: 8px; }

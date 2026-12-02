@@ -275,6 +275,7 @@ function autoWhat(a) {
   if (a.type === 'lights_off') return L('Slå av alle lys', 'Turn off all lights');
   if (a.type === 'set') return valuesSummary(a.values) || L('Styr enheter', 'Control devices');
   const names = (a.entities || []).map((k) => entity(k)?.label || '').filter(Boolean).join(', ').toLowerCase();
+  if (a.type === 'fade') return L(`${names.charAt(0).toUpperCase() + names.slice(1)} gradvis til ${a.to ? `${a.to} %` : 'av'} over ${a.minutes} min`, `${names.charAt(0).toUpperCase() + names.slice(1)} gradually to ${a.to ? `${a.to} %` : 'off'} over ${a.minutes} min`);
   if (a.type === 'dim') return L(`Dim ${names} ${a.dir === 'up' ? 'opp' : 'ned'}`, `Dim ${names} ${a.dir === 'up' ? 'up' : 'down'}`);
   if (a.type === 'light_on' || a.type === 'light_off') return L(`Slå ${a.type === 'light_on' ? 'på' : 'av'} ${names}`, `Turn ${a.type === 'light_on' ? 'on' : 'off'} ${names}`);
   return '';
@@ -531,6 +532,7 @@ function autoSortKey(a) {
 
 function autoRow(a, title, sub, tag = '') {
   const m = S.m;
+  if (a.name) { sub = [title, sub].filter(Boolean).join(' · '); title = a.name; }
   if (a.fixed) {
     return `<div class="list-row auto-row fixed">
       <span class="grow">${tag ? `<span class="auto-tag">${esc(tag)}</span>` : ''}<span class="t">${esc(title)}</span>${sub ? `<span class="s">${esc(sub)}</span>` : ''}</span>
@@ -1576,130 +1578,170 @@ function sceneEditorHTML() {
   return html;
 }
 
+// Kompakt enhetsliste for automasjoner: én linje per enhet, kontroll vises når den er tatt med.
+function aeDevicesHTML(t, steps) {
+  const devs = S.m.entities.filter((x) => x.kind !== 'button');
+  return `<div class="ae-devs">${devs.map((e) => {
+    const inc = t.include[e.key];
+    const v = t.values[e.key];
+    let ctl = '';
+    if (inc) {
+      if (e.kind === 'light') ctl = lightRow(e, v ?? 0, 'draft');
+      else if (e.kind === 'heat') ctl = stepper(e, v, 'draft');
+      else if (e.kind === 'vent') ctl = ventButtons(e, v, 'draft');
+      else ctl = climateControls(e, v, 'draft');
+    }
+    return `<div class="ae-dev ${inc ? 'on' : ''}">
+      <button class="ae-dev-head" data-act="include" data-key="${e.key}" aria-pressed="${!!inc}">
+        <span class="ae-check">${inc ? svg(UI.check, 14, 3) : ''}</span>
+        <span class="grow"><span class="t">${esc(e.label)}</span><span class="s">${kindName(e.kind)}</span></span>
+      </button>
+      ${inc ? `<div class="ae-dev-ctl">${ctl}</div>` : ''}
+    </div>`;
+  }).join('')}</div>${steps}`;
+}
+
+function aeStepsHTML(a) {
+  const inc = S.m.entities.filter((e) => a.set.include[e.key] && e.kind !== 'button');
+  let h = '';
+  (a.steps || []).forEach((st, i) => {
+    h += `<div class="ae-step" data-step="${i + 1}">
+      <div class="ae-step-head"><span>${L('Deretter kl.', 'Then at')}</span><input class="input time sm" type="time" value="${esc(st.at)}" data-field="step-at" data-i="${i}" aria-label="${L('Klokkeslett', 'Time')}">
+        <button class="tool-btn" data-act="step-del" data-i="${i}" aria-label="${L('Fjern tidspunkt', 'Remove time')}">${svg('M6 6l12 12M18 6L6 18', 16, 2.2)}</button></div>
+      ${inc.length ? inc.map((e) => {
+        const v = st.set.values[e.key] ?? a.set.values[e.key];
+        const ctl = e.kind === 'light' ? lightRow(e, v ?? 0, 'draft') : e.kind === 'heat' ? stepper(e, v, 'draft') : e.kind === 'vent' ? ventButtons(e, v, 'draft') : climateControls(e, v, 'draft');
+        return `<div class="ae-step-dev"><span class="t">${esc(e.label)}</span>${ctl}</div>`;
+      }).join('') : `<span class="note">${L('Velg enheter over først.', 'Choose devices above first.')}</span>`}
+    </div>`;
+  });
+  if ((a.steps || []).length < 5) h += `<button class="link-btn ae-add" data-act="step-add">${svg(UI.plus, 16, 2)} ${L('Legg til et tidspunkt til', 'Add another time')}</button>`;
+  return h;
+}
+
+function aeSummary(a) {
+  const t = a.trigger;
+  const act = a.action.type === 'set'
+    ? { type: 'set', values: Object.fromEntries(Object.keys(a.set.include).filter((k) => a.set.include[k]).map((k) => [k, a.set.values[k]])) }
+    : a.action;
+  let what = autoWhat(act);
+  if (act.type === 'set' && (a.steps || []).length) what += `, ${L('deretter', 'then')} ${a.steps.map((st) => st.at).join(', ')}`;
+  const days = a.days.length === 7 ? '' : ` · ${autoDays(a.days)}`;
+  const cond = a.presence === 'home' ? L(' · når du er hjemme', ' · when you’re home') : a.presence === 'away' ? L(' · når du er borte', ' · when you’re away') : '';
+  return `<strong>${esc(autoWhen(t, a.window))}</strong>${esc(days + cond)}<br>${esc(what || L('Velg hva som skal skje', 'Choose what should happen'))}`;
+}
+
 function autoEditorHTML() {
   const m = S.m;
   const a = S.adraft;
   const t = a.trigger;
   const lights = m.entities.filter((e) => e.kind === 'light');
-  const vents = m.entities.filter((e) => e.kind === 'vent' && e.humidity != null);
-  const types = [['time', L('Klokke', 'Clock')], ['sunset', L('Sol ned', 'Sunset')], ['sunrise', L('Sol opp', 'Sunrise')]];
-  if (lights.length) types.push(['light', L('Lys', 'Light')]);
+  const dimmable = lights.filter((e) => e.dimmable);
   const buttons = m.entities.filter((e) => e.kind === 'button' && e.events.length);
-  if (buttons.length) types.push(['button', L('Knapp', 'Button')]);
   const pres = m.presence?.enabled;
+  const types = [['time', L('Klokkeslett', 'Time')], ['sunset', L('Solnedgang', 'Sunset')], ['sunrise', L('Soloppgang', 'Sunrise')]];
   if (pres || ['arrive', 'leave'].includes(t.type)) types.push(['arrive', L('Kommer hjem', 'Arrive home')], ['leave', L('Drar', 'Leave')]);
-  let html = subHTML(a.id ? L('Rediger automasjon', 'Edit automation') : L('Ny automasjon', 'New automation'), L('Automasjon', 'Automation')) + toastHTML();
+  if (lights.length) types.push(['light', L('Lys slås på/av', 'Light on/off')]);
+  if (buttons.length) types.push(['button', L('Knapp', 'Button')]);
+  if (t.type === 'humidity') types.push(['humidity', L('Luftfuktighet', 'Humidity')]);
+  const timed = ['time', 'sunset', 'sunrise'].includes(t.type);
+  const act = a.action;
 
-  html += `<section class="card form"><span class="field-label">${L('Når', 'When')}</span>
-    <div class="seg" style="grid-template-columns: repeat(${types.length <= 4 ? types.length : Math.ceil(types.length / 2)}, minmax(0, 1fr))">
-      ${types.map(([k, l]) => `<button aria-pressed="${t.type === k}" data-act="trig" data-v="${k}">${l}</button>`).join('')}
-    </div>`;
-  if (t.type === 'time') {
-    html += `<input class="input time" type="time" value="${esc(t.at)}" data-field="auto-time" aria-label="${L('Klokkeslett', 'Time')}">`;
-  } else if (t.type === 'sunset' || t.type === 'sunrise') {
+  let html = subHTML(a.id ? L('Rediger automasjon', 'Edit automation') : L('Ny automasjon', 'New automation'), a.name || L('Automasjon', 'Automation')) + toastHTML();
+  html += `<div class="ae-summary">${svg(UI.clock, 18, 2)}<span>${aeSummary(a)}</span></div>`;
+  html += `<section class="card form ae"><label class="field-label" for="ae-name">${L('Navn (valgfritt)', 'Name (optional)')}</label>
+    <input id="ae-name" class="input" maxlength="40" placeholder="${L('F.eks. Nattsenking', 'E.g. Night setback')}" value="${esc(a.name || '')}" data-field="auto-name" autocomplete="off"></section>`;
+
+  // 1. Når
+  html += `<section class="card form ae"><div class="ae-h"><span class="ae-n">1</span>${L('Når', 'When')}</div>
+    <div class="ae-chips">${types.map(([k, l]) => `<button class="chip" aria-pressed="${t.type === k}" data-act="trig" data-v="${k}">${l}</button>`).join('')}</div>`;
+  if (t.type === 'time') html += `<input class="input time" type="time" value="${esc(t.at)}" data-field="auto-time" aria-label="${L('Klokkeslett', 'Time')}">`;
+  else if (t.type === 'sunset' || t.type === 'sunrise') {
     const sunTime = t.type === 'sunset' ? m.sun.sunset : m.sun.sunrise;
-    html += `<div class="seg offsets">${(EN ? [[-60, '1 h before'], [-30, '30 min before'], [0, 'Exactly'], [30, '30 min after'], [60, '1 h after']] : [[-60, '1 t før'], [-30, '30 min før'], [0, 'Akkurat'], [30, '30 min etter'], [60, '1 t etter']]).map(([o, l]) => `<button aria-pressed="${(t.offset || 0) === o}" data-act="offset" data-v="${o}">${l}</button>`).join('')}</div>
-      ${sunTime ? `<span class="note">${t.type === 'sunset' ? L('Solnedgang', 'Sunset') : L('Soloppgang', 'Sunrise')} ${L('i dag: kl.', 'today:')} ${clock(sunTime)}</span>` : ''}`;
+    html += `<div class="ae-chips">${(EN ? [[-60, '1 h before'], [-30, '30 min before'], [0, 'Exactly'], [30, '30 min after'], [60, '1 h after']] : [[-60, '1 t før'], [-30, '30 min før'], [0, 'Akkurat'], [30, '30 min etter'], [60, '1 t etter']]).map(([o, l]) => `<button class="chip" aria-pressed="${(t.offset || 0) === o}" data-act="offset" data-v="${o}">${l}</button>`).join('')}</div>
+      ${sunTime ? `<span class="note">${t.type === 'sunset' ? L('Solnedgang', 'Sunset') : L('Soloppgang', 'Sunrise')} ${L('i dag kl.', 'today at')} ${clock(sunTime)}</span>` : ''}`;
   } else if (t.type === 'light') {
-    html += `<div class="chips">${lights.map((e) => `<button class="chip" aria-pressed="${t.entity === e.key}" data-act="trig-entity" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>
+    html += `<div class="ae-chips">${lights.map((e) => `<button class="chip" aria-pressed="${t.entity === e.key}" data-act="trig-entity" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>
       <div class="seg" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
         <button aria-pressed="${t.to === 'on'}" data-act="trig-to" data-v="on">${L('slås på', 'turns on')}</button>
-        <button aria-pressed="${t.to === 'off'}" data-act="trig-to" data-v="off">${L('slås av', 'turns off')}</button>
-      </div>`;
-  } else if (t.type === 'humidity') {
-    html += `<div class="row between"><span class="status">${L('Luftfuktighet over', 'Humidity above')}</span><span class="stepper">
-        <button data-act="hum" data-dir="-5" aria-label="${L('Senk', 'Lower')}" ${t.above <= 30 ? 'disabled' : ''}>−</button><output>${t.above} %</output>
-        <button data-act="hum" data-dir="5" aria-label="${L('Øk', 'Raise')}" ${t.above >= 95 ? 'disabled' : ''}>+</button></span></div>
-      ${vents[0]?.humidity != null ? `<span class="note">${L('Nå', 'Now')}: ${Math.round(vents[0].humidity)} %</span>` : ''}`;
-  }
-  if (t.type === 'arrive' || t.type === 'leave') {
-    html += `<span class="note">${t.type === 'arrive' ? L('Starter når du kommer hjem (telefonen din kobler seg til hjemme).', 'Starts when you get home (your phone is detected at home).') : L('Starter når du har dratt hjemmefra (alle registrerte telefoner er borte).', 'Starts when you have left home (all registered phones are away).')}</span>`;
-  }
-  if (t.type === 'button') {
+        <button aria-pressed="${t.to === 'off'}" data-act="trig-to" data-v="off">${L('slås av', 'turns off')}</button></div>`;
+  } else if (t.type === 'button') {
     const be = entity(t.entity) || buttons[0];
-    if (buttons.length > 1) html += `<div class="chips">${buttons.map((e) => `<button class="chip" aria-pressed="${t.entity === e.key}" data-act="trig-entity" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>`;
-    html += `<span class="note">${L('Velg trykket som skal starte automasjonen:', 'Choose the press that starts the automation:')}</span><div class="btn-events">${be.events.map((ev) => `<button class="chip" aria-pressed="${t.event === ev}" data-act="trig-event" data-v="${esc(ev)}">${esc(eventLabel(ev))}</button>`).join('')}</div>`;
+    if (buttons.length > 1) html += `<div class="ae-chips">${buttons.map((e) => `<button class="chip" aria-pressed="${t.entity === e.key}" data-act="trig-entity" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>`;
+    html += `<div class="ae-chips">${be.events.map((ev) => `<button class="chip" aria-pressed="${t.event === ev}" data-act="trig-event" data-v="${esc(ev)}">${esc(eventLabel(ev))}</button>`).join('')}</div>`;
+  } else if (t.type === 'arrive' || t.type === 'leave') {
+    html += `<span class="note">${t.type === 'arrive' ? L('Starter når du kommer hjem.', 'Starts when you get home.') : L('Starter når du har dratt (alle registrerte telefoner er borte).', 'Starts when you’ve left (all registered phones are away).')}</span>`;
+  } else if (t.type === 'humidity') {
+    html += `<span class="note">${L('Luftfuktighet over', 'Humidity above')} ${t.above} %</span>`;
   }
-  if (pres && !['arrive', 'leave'].includes(t.type)) {
-    const pv = a.presence || '';
-    html += `<span class="field-label">${L('Bare hvis', 'Only if')}</span>
-      <div class="seg" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
-        ${[['', L('Uansett', 'Always')], ['home', L('Jeg er hjemme', 'I’m home')], ['away', L('Jeg er borte', 'I’m away')]].map(([v, l]) => `<button aria-pressed="${pv === v}" data-act="auto-presence" data-v="${v}">${l}</button>`).join('')}
-      </div>`;
-  }
-  if (['light', 'humidity', 'button', 'arrive', 'leave'].includes(t.type)) {
-    html += `<div class="row between"><span class="status">${L('Bare i et tidsrom', 'Only within a time window')}</span>
-        <button class="switch teal" role="switch" aria-checked="${!!a.window}" aria-label="${L('Bare i et tidsrom', 'Only within a time window')}" data-act="window"></button></div>
-      ${a.window ? `<div class="window"><input class="input time sm" type="time" value="${esc(a.window.from)}" data-field="win-from" aria-label="${L('Fra', 'From')}"><span>${L('til', 'to')}</span><input class="input time sm" type="time" value="${esc(a.window.to)}" data-field="win-to" aria-label="${L('Til', 'To')}"></div>` : ''}`;
-  }
-  html += `<span class="field-label">${L('Dager', 'Days')}</span>
-    <div class="days">${DAYS.map((dn, i) => `<button class="day" aria-pressed="${a.days.includes(i + 1)}" data-act="day" data-v="${i + 1}">${dn}</button>`).join('')}</div>
-    <div class="quick">
-      <button class="chip-btn" data-act="days" data-v="1,2,3,4,5,6,7">${L('Hver dag', 'Every day')}</button>
-      <button class="chip-btn" data-act="days" data-v="1,2,3,4,5">${L('Hverdager', 'Weekdays')}</button>
-      <button class="chip-btn" data-act="days" data-v="6,7">${L('Helg', 'Weekends')}</button>
-    </div>
-  </section>`;
+  html += `</section>`;
 
-  const act = a.action;
-  html += `<section><h2 class="group-title">${L('Gjør dette', 'Do this')}</h2><div class="list">`;
-  for (const s of m.scenes) {
-    html += `<button class="list-row" role="radio" aria-checked="${act.type === 'scene' && act.scene_id === s.id}" data-act="action" data-type="scene" data-id="${s.id}">
-      <span class="row-ic">${svg(ICON[s.icon] || ICON.star, 20)}</span><span class="grow"><span class="t">${esc(s.name)}</span><span class="s">${esc(valuesSummary(s.values))}</span></span><span class="radio"></span></button>`;
-  }
-  html += `<button class="list-row" role="radio" aria-checked="${act.type === 'lights_off'}" data-act="action" data-type="lights_off">
-      <span class="row-ic">${svg(UI.bulb, 20)}</span><span class="grow"><span class="t">${L('Slå av alle lys', 'Turn off all lights')}</span></span><span class="radio"></span></button>
-    ${lights.some((e) => e.dimmable) ? `<button class="list-row" role="radio" aria-checked="${act.type === 'dim'}" data-act="action" data-type="dim">
-      <span class="row-ic">${svg('M12 3v18M5 10l7-7 7 7M5 14l7 7 7-7', 20)}</span><span class="grow"><span class="t">${L('Dim lys', 'Dim lights')}</span><span class="s">${L('Lysere eller mørkere – fortsetter så lenge knappen holdes', 'Brighter or darker – continues as long as the button is held')}</span></span><span class="radio"></span></button>` : ''}
-    <button class="list-row" role="radio" aria-checked="${act.type === 'set'}" data-act="action" data-type="set">
-      <span class="row-ic">${svg(UI.spark, 20)}</span><span class="grow"><span class="t">${L('Velg enheter selv', 'Choose devices yourself')}</span><span class="s">${L('Lys, varme, luft – akkurat det du vil', 'Lights, heating, air – exactly what you want')}</span></span><span class="radio"></span></button>`;
-  html += `</div></section>`;
-  if (act.type === 'set') html += pickerHTML(a.set);
-  // Flere tidspunkt: samme enheter, nye verdier til andre klokkeslett.
-  const canSteps = act.type === 'set' && ['time', 'sunset', 'sunrise'].includes(t.type);
-  if (canSteps) {
-    const inc = S.m.entities.filter((e) => a.set.include[e.key] && e.kind !== 'button');
-    (a.steps || []).forEach((st, i) => {
-      html += `<section class="card form step-card" data-step="${i + 1}">
-        <div class="row between"><span class="field-label">${L('Deretter kl.', 'Then at')}</span>
-          <span class="step-time"><input class="input time sm" type="time" value="${esc(st.at)}" data-field="step-at" data-i="${i}" aria-label="${L('Klokkeslett', 'Time')}">
-          <button class="tool-btn" data-act="step-del" data-i="${i}" aria-label="${L('Fjern tidspunkt', 'Remove time')}">${svg(UI.close || 'M6 6l12 12M18 6L6 18', 18, 2)}</button></span></div>
-        ${inc.length ? inc.map((e) => {
-          const v = st.set.values[e.key] ?? a.set.values[e.key];
-          const ctl = e.kind === 'light' ? lightRow(e, v ?? 0, 'draft') : e.kind === 'heat' ? `<div class="draft-heat"><span class="status">${esc(e.label)}</span>${stepper(e, v, 'draft')}</div>` : e.kind === 'vent' ? `<span class="status">${esc(e.label)}</span>${ventButtons(e, v, 'draft')}` : `<span class="status">${esc(e.label)}</span>${climateControls(e, v, 'draft')}`;
-          return `<div class="step-dev">${ctl}</div>`;
-        }).join('') : `<span class="note">${L('Velg enheter over først.', 'Choose devices above first.')}</span>`}
-      </section>`;
-    });
-    if ((a.steps || []).length < 5) html += `<button class="btn ghost scene-add" data-act="step-add">${svg(UI.plus, 18, 2)} ${L('Legg til et tidspunkt til', 'Add another time')}</button>
-      ${!(a.steps || []).length ? `<p class="note step-hint">${L('F.eks. bad 20° kl. 23 og 23° kl. 06.30 i samme automasjon.', 'E.g. bathroom 20° at 23:00 and 23° at 06:30 in the same automation.')}</p>` : ''}`;
-  }
-  if (act.type === 'dim') {
-    html += `<section class="card form"><span class="field-label">${L('Hvilke lys', 'Which lights')}</span>
-      <div class="chips">${lights.filter((e) => e.dimmable).map((e) => `<button class="chip" aria-pressed="${(act.entities || []).includes(e.key)}" data-act="dim-light" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>
-      <span class="field-label">${L('Retning', 'Direction')}</span>
+  // 2. Hva
+  const kinds = [['set', L('Styr enheter', 'Control devices')]];
+  if (dimmable.length) kinds.push(['fade', L('Gradvis lys', 'Gradual light')]);
+  kinds.push(['lights_off', L('Slå av alle lys', 'All lights off')]);
+  if (m.scenes.length) kinds.push(['scene', L('Scene', 'Scene')]);
+  if (dimmable.length && (t.type === 'button' || act.type === 'dim')) kinds.push(['dim', L('Dim med knapp', 'Dim with button')]);
+  html += `<section class="card form ae"><div class="ae-h"><span class="ae-n">2</span>${L('Hva skal skje', 'What should happen')}</div>
+    <div class="ae-chips">${kinds.map(([k, l]) => `<button class="chip" aria-pressed="${act.type === k}" data-act="action" data-type="${k}">${l}</button>`).join('')}</div>`;
+  if (act.type === 'set') {
+    html += aeDevicesHTML(a.set, timed ? aeStepsHTML(a) : '');
+  } else if (act.type === 'fade') {
+    const to = act.to ?? 30;
+    html += `<span class="field-label">${L('Lys', 'Lights')}</span>
+      <div class="ae-chips">${dimmable.map((e) => `<button class="chip" aria-pressed="${(act.entities || []).includes(e.key)}" data-act="fade-light" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>
+      <span class="field-label">${L('Til lysstyrke', 'To brightness')} <strong class="fade-out">${to === 0 ? L('av', 'off') : `${to} %`}</strong></span>
+      <input class="fade-range" type="range" min="0" max="100" step="1" value="${to}" data-field="fade-to" aria-label="${L('Til lysstyrke', 'To brightness')}">
+      <span class="field-label">${L('Over', 'Over')}</span>
+      <div class="ae-chips">${[1, 5, 10, 15, 30, 60].map((n) => `<button class="chip" aria-pressed="${act.minutes === n}" data-act="fade-min" data-v="${n}">${n} min</button>`).join('')}</div>
+      <span class="note">${L('Lysstyrken endres jevnt fra der lyset står (eller fra av) til valgt nivå. Slår du lyset av eller på selv underveis, stopper det.', 'Brightness changes smoothly from where the light is (or from off) to the chosen level. If you change the light yourself meanwhile, it stops.')}</span>`;
+  } else if (act.type === 'lights_off') {
+    html += `<span class="note">${L('Slår av alle lys i hybelen.', 'Turns off all lights in the flat.')}</span>`;
+  } else if (act.type === 'scene') {
+    html += `<div class="ae-chips">${m.scenes.map((sc) => `<button class="chip" aria-pressed="${act.scene_id === sc.id}" data-act="action" data-type="scene" data-id="${sc.id}">${esc(sc.name)}</button>`).join('')}</div>`;
+  } else if (act.type === 'dim') {
+    html += `<div class="ae-chips">${dimmable.map((e) => `<button class="chip" aria-pressed="${(act.entities || []).includes(e.key)}" data-act="dim-light" data-key="${e.key}">${esc(e.label)}</button>`).join('')}</div>
       <div class="seg" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
         <button aria-pressed="${act.dir === 'up'}" data-act="dim-dir" data-v="up">${L('Lysere', 'Brighter')}</button>
-        <button aria-pressed="${act.dir === 'down'}" data-act="dim-dir" data-v="down">${L('Mørkere', 'Darker')}</button>
-      </div>
-      <span class="field-label">${L('Trinn', 'Step')}</span>
-      <div class="seg" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
-        ${[5, 10, 20].map((n) => `<button aria-pressed="${act.step === n}" data-act="dim-step" data-v="${n}">${n} %</button>`).join('')}
-      </div>
-      ${t.type === 'button' && /hold|long/i.test(t.event || '') ? `<span class="note">${L('Dimmer videre så lenge knappen holdes inne.', 'Keeps dimming as long as the button is held.')}</span>` : `<span class="note">${L('Tips: koble til «hold» på en knapp, så dimmer den så lenge du holder.', 'Tip: link it to “hold” on a button so it dims as long as you hold.')}</span>`}
-    </section>`;
+        <button aria-pressed="${act.dir === 'down'}" data-act="dim-dir" data-v="down">${L('Mørkere', 'Darker')}</button></div>
+      <div class="ae-chips">${[5, 10, 20].map((n) => `<button class="chip" aria-pressed="${act.step === n}" data-act="dim-step" data-v="${n}">${n} % ${L('per trinn', 'per step')}</button>`).join('')}</div>
+      <span class="note">${L('Dimmer så lenge knappen holdes inne.', 'Dims as long as the button is held.')}</span>`;
   }
+  html += `</section>`;
 
-  if (!(canSteps && (a.steps || []).length)) html += `<section class="card form"><span class="field-label">${L('Gjør om etter', 'Undo after')}</span>
-    <div class="seg" style="grid-template-columns: repeat(4, minmax(0, 1fr))">
-      ${m.revert_options.map((o) => `<button aria-pressed="${a.revert_after === o}" data-act="revert" data-v="${o}">${revertLabel(o)}</button>`).join('')}
-    </div>
-    <span class="note">${L('Setter enhetene tilbake slik de var før automasjonen kjørte.', 'Puts the devices back the way they were before the automation ran.')}</span>
-  </section>`;
+  // 3. Flere valg
+  const canRevert = !(timed && act.type === 'set' && (a.steps || []).length) && act.type !== 'fade';
+  const canWindow = ['light', 'humidity', 'button', 'arrive', 'leave'].includes(t.type);
+  const moreBits = [a.days.length === 7 ? L('hver dag', 'every day') : autoDays(a.days)];
+  if (a.presence) moreBits.push(a.presence === 'home' ? L('når hjemme', 'when home') : L('når borte', 'when away'));
+  if (a.window) moreBits.push(`${a.window.from}–${a.window.to}`);
+  if (a.revert_after && canRevert) moreBits.push(`${L('tilbake etter', 'revert after')} ${revertLabel(a.revert_after)}`);
+  const open = S.aeMore ?? (a.days.length !== 7 || Boolean(a.presence) || Boolean(a.window) || Boolean(a.revert_after));
+  html += `<section class="card form ae"><button class="ae-h ae-more" data-act="ae-more" aria-expanded="${open}"><span class="ae-n">3</span>${L('Flere valg', 'More options')}<span class="ae-more-s">${esc(moreBits.join(' · '))}</span>${`<span class="chev-s ${open ? 'open' : ''}">${svg(UI.down, 18, 2)}</span>`}</button>`;
+  if (open) {
+    html += `<span class="field-label">${L('Dager', 'Days')}</span>
+      <div class="days">${DAYS.map((dn, i) => `<button class="day" aria-pressed="${a.days.includes(i + 1)}" data-act="day" data-v="${i + 1}">${dn}</button>`).join('')}</div>
+      <div class="quick"><button class="chip-btn" data-act="days" data-v="1,2,3,4,5,6,7">${L('Hver dag', 'Every day')}</button><button class="chip-btn" data-act="days" data-v="1,2,3,4,5">${L('Hverdager', 'Weekdays')}</button><button class="chip-btn" data-act="days" data-v="6,7">${L('Helg', 'Weekends')}</button></div>`;
+    if (pres && !['arrive', 'leave'].includes(t.type)) {
+      const pv = a.presence || '';
+      html += `<span class="field-label">${L('Bare hvis', 'Only if')}</span>
+        <div class="seg" style="grid-template-columns: repeat(3, minmax(0, 1fr))">${[['', L('Uansett', 'Always')], ['home', L('Jeg er hjemme', 'I’m home')], ['away', L('Jeg er borte', 'I’m away')]].map(([v, l]) => `<button aria-pressed="${pv === v}" data-act="auto-presence" data-v="${v}">${l}</button>`).join('')}</div>`;
+    }
+    if (canWindow) {
+      html += `<div class="row between"><span class="status">${L('Bare i et tidsrom', 'Only within a time window')}</span>
+        <button class="switch teal" role="switch" aria-checked="${!!a.window}" aria-label="${L('Bare i et tidsrom', 'Only within a time window')}" data-act="window"></button></div>
+        ${a.window ? `<div class="window"><input class="input time sm" type="time" value="${esc(a.window.from)}" data-field="win-from" aria-label="${L('Fra', 'From')}"><span>${L('til', 'to')}</span><input class="input time sm" type="time" value="${esc(a.window.to)}" data-field="win-to" aria-label="${L('Til', 'To')}"></div>` : ''}`;
+    }
+    if (canRevert) {
+      html += `<span class="field-label">${L('Gjør om etter', 'Undo after')}</span>
+        <div class="ae-chips">${m.revert_options.map((o) => `<button class="chip" aria-pressed="${a.revert_after === o}" data-act="revert" data-v="${o}">${revertLabel(o)}</button>`).join('')}</div>`;
+    }
+  }
+  html += `</section>`;
 
-  html += `<div class="actions">
+  html += `<div class="actions ae-actions">
     ${a.id ? `<button class="btn ghost big danger-text" data-act="auto-delete">${S.confirmDelete ? L('Trykk igjen', 'Tap again') : L('Slett', 'Delete')}</button>` : ''}
-    ${a.id ? `<button class="btn ghost big" data-act="auto-run">${L('Test nå', 'Test now')}</button>` : ''}
+    ${a.id ? `<button class="btn ghost big" data-act="auto-run">${L('Test', 'Test')}</button>` : ''}
     <button class="btn primary big" data-act="auto-save">${L('Lagre', 'Save')}</button>
   </div>`;
   return html;
@@ -1780,10 +1822,11 @@ function openAuto(id) {
   const a = id ? S.m.automations.find((x) => x.id === id) : null;
   const firstScene = S.m.scenes[0];
   if (a) {
-    S.adraft = JSON.parse(JSON.stringify({ id: a.id, trigger: a.trigger, window: a.window, days: a.days, action: a.action, revert_after: a.revert_after || 0, presence: a.presence || null }));
+    S.adraft = JSON.parse(JSON.stringify({ id: a.id, name: a.name || '', trigger: a.trigger, window: a.window, days: a.days, action: a.action, revert_after: a.revert_after || 0, presence: a.presence || null }));
   } else {
-    S.adraft = { id: null, trigger: { type: 'time', at: '22:00', offset: 0 }, window: null, days: [1, 2, 3, 4, 5, 6, 7], action: firstScene ? { type: 'scene', scene_id: firstScene.id } : { type: 'lights_off' }, revert_after: 0 };
+    S.adraft = { id: null, name: '', trigger: { type: 'time', at: '22:00', offset: 0 }, window: null, days: [1, 2, 3, 4, 5, 6, 7], action: { type: 'set' }, revert_after: 0 };
   }
+  S.aeMore = undefined;
   S.adraft.set = newSet(S.adraft.action.type === 'set' ? S.adraft.action.values : null);
   S.adraft.steps = (a?.steps || []).map((st) => ({ at: st.trigger.at, set: newSet(st.action.values) }));
   go('auto');
@@ -2105,7 +2148,11 @@ function act(a, ds) {
         const first = m.entities.find((e) => e.kind === 'light' && e.dimmable);
         const dir = t.type === 'button' && /_down_|_off_/i.test(t.event || '') ? 'down' : 'up';
         S.adraft.action = { type: 'dim', entities: first ? [first.key] : [], dir, step: 10 };
-      } else S.adraft.action = ds.type === 'scene' ? { type: 'scene', scene_id: ds.id } : { type: ds.type };
+      } else if (ds.type === 'fade') {
+        const first = m.entities.find((e) => e.kind === 'light' && e.dimmable);
+        S.adraft.action = { type: 'fade', entities: first ? [first.key] : [], to: 30, minutes: 15 };
+      } else if (ds.type === 'set') S.adraft.action = { type: 'set' };
+      else S.adraft.action = ds.type === 'scene' ? { type: 'scene', scene_id: ds.id } : { type: ds.type };
       return render();
     }
     case 'dim-light': {
@@ -2116,6 +2163,13 @@ function act(a, ds) {
     case 'dim-dir':
       S.adraft.action.dir = ds.v;
       return render();
+    case 'fade-light': {
+      const list = S.adraft.action.entities || [];
+      S.adraft.action.entities = list.includes(ds.key) ? list.filter((k) => k !== ds.key) : [...list, ds.key];
+      return render();
+    }
+    case 'fade-min': S.adraft.action.minutes = Number(ds.v); return render();
+    case 'ae-more': { const el = $app.querySelector('.ae-more'); S.aeMore = el ? el.getAttribute('aria-expanded') !== 'true' : true; return render(); }
     case 'dim-step':
       S.adraft.action.step = Number(ds.v);
       return render();
@@ -2138,7 +2192,7 @@ function act(a, ds) {
       const steps = action.type === 'set' && ['time', 'sunset', 'sunrise'].includes(t.type)
         ? (ad.steps || []).map((st) => ({ trigger: { type: 'time', at: st.at }, action: { type: 'set', values: Object.fromEntries(keys.map((k) => [k, st.set.values[k] ?? action.values[k]])) } }))
         : [];
-      cmd({ type: 'auto_save', automation: { id: ad.id, trigger, window: ad.window, days: ad.days, action, revert_after: steps.length ? 0 : ad.revert_after, steps, presence: ad.presence || null } }).then((r) => {
+      cmd({ type: 'auto_save', automation: { id: ad.id, name: ad.name || '', trigger, window: ad.window, days: ad.days, action, revert_after: steps.length ? 0 : ad.revert_after, steps, presence: ad.presence || null } }).then((r) => {
         if (!r.ok) return;
         S.adraft = null;
         S.tab = 'auto';
@@ -2252,6 +2306,8 @@ $app.addEventListener('input', (ev) => {
   if (f === 'ct-read') { S.ctRead = t.checked; const b = $app.querySelector('[data-act="ct-accept"]'); if (b) b.disabled = !t.checked; return; }
   if (f === 'end-reason' && S.endForm) { S.endForm.reason = t.value; return; }
   if (f === 'auto-time') { S.adraft.trigger.at = t.value; return; }
+  if (f === 'auto-name') { S.adraft.name = t.value; return; }
+  if (f === 'fade-to') { S.adraft.action.to = Number(t.value); const o = $app.querySelector('.fade-out'); if (o) o.textContent = Number(t.value) === 0 ? L('av', 'off') : `${t.value} %`; return; }
   if (f === 'step-at') { S.adraft.steps[Number(t.dataset.i)].at = t.value; return; }
   if (f === 'win-from') { S.adraft.window.from = t.value; return; }
   if (f === 'win-to') { S.adraft.window.to = t.value; return; }
