@@ -1343,7 +1343,23 @@ function barsSVG(en, range) {
   const bw = (W - LM - R) / n;
   const y = (v) => T + (1 - v / hi) * (H - T - B);
   const grid = [0, hi / 2, hi].map((g) => `<line x1="${LM}" x2="${W - R}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}" class="gl"/><text x="${LM - 6}" y="${(y(g) + 3.5).toFixed(1)}" class="yl">${String(Math.round(g * 10) / 10).replace('.', ',')}</text>`).join('');
-  const bars = en.points.map((v, i) => `<rect class="bar${i === n - 1 ? ' cur-b' : ''}" data-i="${i}" x="${(LM + i * bw + bw * 0.15).toFixed(1)}" y="${y(v).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${Math.max(0, H - B - y(v)).toFixed(1)}" rx="${Math.min(3, bw * 0.2).toFixed(1)}"/>`).join('');
+  const bx = (i) => (LM + i * bw + bw * 0.15).toFixed(1);
+  let bars;
+  if (en.parts) {
+    // Stablede stolper: én farge per måler. En usynlig stolpe over hele høyden tar imot trykk.
+    bars = en.points.map((v, i) => {
+      let acc = 0;
+      const segs = en.parts.map((p, k) => {
+        const pv = p.points[i] || 0;
+        const r = `<rect class="seg p${k % 6}" x="${bx(i)}" y="${y(acc + pv).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${Math.max(0, y(acc) - y(acc + pv)).toFixed(1)}"/>`;
+        acc += pv;
+        return r;
+      }).join('');
+      return `${segs}<rect class="bar hit${i === n - 1 ? ' cur-b' : ''}" data-i="${i}" x="${bx(i)}" y="${y(v).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${Math.max(0, H - B - y(v)).toFixed(1)}" rx="${Math.min(3, bw * 0.2).toFixed(1)}"/>`;
+    }).join('');
+  } else {
+    bars = en.points.map((v, i) => `<rect class="bar${i === n - 1 ? ' cur-b' : ''}" data-i="${i}" x="${bx(i)}" y="${y(v).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${Math.max(0, H - B - y(v)).toFixed(1)}" rx="${Math.min(3, bw * 0.2).toFixed(1)}"/>`).join('');
+  }
   const every = range === '7d' ? 1 : 6;
   const labels = en.times.map((t, i) => (i % every === 0 || (range !== '7d' && i === n - 1) ? `<text x="${(LM + i * bw + bw / 2).toFixed(1)}" y="${H - 5}" class="xl" text-anchor="middle">${range !== '7d' && i === n - 1 ? L('nå', 'now') : barLabel(t, range)}</text>` : '')).join('');
   return `<svg class="chart-svg energy" viewBox="0 0 ${W} ${H}" data-bars="${esc(en.id)}" role="img" aria-label="${esc(en.label)}">${grid}${bars}${labels}</svg>`;
@@ -1354,10 +1370,11 @@ function energyCard(en, d) {
   const price = d.price;
   const top = Math.max(...en.points);
   const avg = en.total / Math.max(1, en.points.length);
-  return `<section class="card stat-card energy">
-    <div class="stat-top"><span><span class="t">${esc(en.label)}</span><span class="s">${d.range === '7d' ? L('Siste 7 dager', 'Last 7 days') : L('Siste døgn', 'Last 24 hours')}${en.power != null ? L(` · bruker ${en.power.toLocaleString(LOC)} W nå`, ` · using ${en.power.toLocaleString(LOC)} W now`) : ''}</span></span>
+  const legend = en.parts ? `<div class="en-legend">${en.parts.map((p, k) => `<span><i class="p${k % 6}"></i>${esc(p.label)} <strong>${en.total > 0 ? Math.round((p.total / en.total) * 100) : 0} %</strong></span>`).join('')}</div>` : '';
+  return `<section class="card stat-card energy${en.parts ? ' en-total' : ''}">
+    <div class="stat-top"><span><span class="t">${en.parts ? L('Alt sammenlagt', 'Everything combined') : esc(en.label)}</span><span class="s">${d.range === '7d' ? L('Siste 7 dager', 'Last 7 days') : L('Siste døgn', 'Last 24 hours')}${en.power != null ? L(` · bruker ${en.power.toLocaleString(LOC)} W nå`, ` · using ${en.power.toLocaleString(LOC)} W now`) : ''}</span></span>
       <span class="stat-now"><span class="v" data-readout="${esc(en.id)}">${kwhStr(en.total)}</span><span class="s" data-readout-t="${esc(en.id)}">${price != null ? `≈ ${nok(Math.round(en.total * price * 100) / 100)}` : L('totalt', 'total')}</span></span></div>
-    ${barsSVG(en, d.range)}
+    ${barsSVG(en, d.range)}${legend}
     <div class="stat-chips"><span>${L(`Snitt per ${per}`, `Average per ${per}`)} <strong>${kwhStr(avg)}</strong></span><span>${L(`Høyeste ${per}`, `Highest ${per}`)} <strong>${kwhStr(top)}</strong></span><span>${price != null ? L('Kostnad', 'Cost') : L('Totalt', 'Total')} <strong>${price != null ? esc(nok(Math.round(en.total * price))) : kwhStr(en.total)}</strong></span></div>
   </section>`;
 }
@@ -1385,7 +1402,8 @@ function statsTab() {
   // Hurtigoversikt øverst
   const inne = d.series.filter((x) => x.type === 'temp' || x.type === 'hum' || x.type === 'other');
   const ute = d.series.filter((x) => x.type === 'out');
-  const totalKwh = energy.reduce((a, e) => a + e.total, 0);
+  const totEn = energy.find((e) => e.parts);
+  const totalKwh = totEn ? totEn.total : energy.reduce((a, e) => a + e.total, 0);
   const tiles = [];
   for (const x of inne.filter((x) => x.type !== 'other').slice(0, energy.length && ute.length ? 2 : 3)) tiles.push([x.type === 'hum' ? L('Fukt', 'Humidity') : statWord(x.label), fmtVal(x.now, x.unit), x.id]);
   if (energy.length) tiles.push([L('Strøm', 'Power'), kwhStr(totalKwh).replace(' kWh', ''), 'stat-strom', 'kWh']);
@@ -1396,7 +1414,7 @@ function statsTab() {
     for (const sr of inne) h += `<div id="sec-${esc(sr.id)}">${lineCard(sr, d)}</div>`;
   }
   if (energy.length) {
-    h += `<h2 class="group-title stat-h" id="sec-stat-strom">${L('Strømforbruk', 'Electricity use')}${energy.length > 1 ? ` <span class="gt-count">${L('Totalt', 'Total')} ${kwhStr(totalKwh)}${d.price != null ? ` ≈ ${esc(nok(Math.round(totalKwh * d.price)))}` : ''}</span>` : ''}</h2>`;
+    h += `<h2 class="group-title stat-h" id="sec-stat-strom">${L('Strømforbruk', 'Electricity use')}${energy.length > 1 && !totEn ? ` <span class="gt-count">${L('Totalt', 'Total')} ${kwhStr(totalKwh)}${d.price != null ? ` ≈ ${esc(nok(Math.round(totalKwh * d.price)))}` : ''}</span>` : ''}</h2>`;
     for (const en of energy) h += energyCard(en, d);
     h += `<p class="note" style="margin:0 4px">${L('Viser forbruket til utstyr som har egen strømmåler. Prisen er utleiers pris per kWh.', 'Shows usage for equipment with its own power meter. The price is the landlord’s price per kWh.')}</p>`;
   }

@@ -16,6 +16,13 @@ const HYBEL = [
     st('climate.demo_gulvvarme', 'heat', { friendly_name: 'Demo gulvvarme', hvac_modes: ['off', 'heat'], min_temp: 5, max_temp: 35, temperature: 21, current_temperature: 20.5, hvac_action: 'idle', preset_modes: ['none', 'away'] }),
     st('climate.demo_ventilasjon', 'fan_only', { friendly_name: 'Demo ventilasjon', hvac_modes: ['auto', 'fan_only'], fan_modes: ['low', 'medium', 'high'], fan_mode: 'medium', preset_modes: ['none', 'away', 'boost'], preset_mode: 'none', current_temperature: 19.5, current_humidity: 45 }),
     st('climate.demo_hybel_varmepumpe', 'heat', { friendly_name: 'Demo hybel varmepumpe', hvac_modes: ['off', 'heat', 'cool', 'auto', 'dry', 'fan_only'], fan_modes: ['auto', 'low', 'medium', 'high'], fan_mode: 'auto', min_temp: 16, max_temp: 30, temperature: 21, current_temperature: 19.5, hvac_action: 'heating', target_temp_step: 1 }),
+    st('sensor.demo_gulvvarme_energy', '320.5', { friendly_name: 'Gulvvarme energi', device_class: 'energy', unit_of_measurement: 'kWh', state_class: 'total_increasing' }),
+    st('sensor.demo_gulvvarme_power', '450', { friendly_name: 'Gulvvarme effekt', device_class: 'power', unit_of_measurement: 'W' }),
+    st('sensor.demo_panelovn_power', '800', { friendly_name: 'Panelovn effekt', device_class: 'power', unit_of_measurement: 'W' }),
+    st('sensor.demo_panelovn_riemann_energy', '147.0', { friendly_name: 'Panelovn energi (hjelper)', device_class: 'energy', unit_of_measurement: 'kWh', state_class: 'total', source: 'sensor.demo_panelovn_power' }),
+    st('sensor.plugg_soverom_energy', '0.01', { friendly_name: 'Panelovn soverom energi', device_class: 'energy', unit_of_measurement: 'kWh', state_class: 'total_increasing' }),
+    st('sensor.plugg_soverom_power', '600', { friendly_name: 'Panelovn soverom effekt', device_class: 'power', unit_of_measurement: 'W' }),
+    st('climate.demo_panelovn', 'heat', { friendly_name: 'Demo panelovn', hvac_modes: ['off', 'heat'], min_temp: 5, max_temp: 30, temperature: 20, current_temperature: 19.8, hvac_action: 'heating' }),
     st('binary_sensor.demo_filter_alarm', 'off', { friendly_name: 'Demo filteralarm' }),
     st('light.demo_kjokken_hovedhus', 'on', { friendly_name: 'Demo kjøkken (hovedhus)', brightness: 255, supported_color_modes: ['brightness'] })
 ];
@@ -101,7 +108,7 @@ function handle(c, msg) {
     if (msg.domain === 'persistent_notification' || msg.domain === 'notify') console.log('[mock]', msg.domain + '.' + msg.service, JSON.stringify(msg.service_data)); callService(msg.domain, msg.service, msg.service_data || {}); return ok({ context: {} });
     case 'config/area_registry/list': return ok([{ area_id: 'hybel', name: 'Hybel' }, { area_id: 'kjokken', name: 'Kjøkken' }]);
     case 'config/device_registry/list': return ok([]);
-    case 'config/entity_registry/list': return ok([...states.keys()].map((id) => ({ entity_id: id, device_id: id.includes('ventilasjon') ? 'dev-vent' : id.includes('gulvvarme') ? 'dev-bad' : null, area_id: id.includes('hovedhus') || id.includes('benk') ? 'kjokken' : 'hybel' })));
+    case 'config/entity_registry/list': return ok([...states.keys()].map((id) => ({ entity_id: id, device_id: id.includes('ventilasjon') ? 'dev-vent' : id.includes('gulvvarme') ? 'dev-bad' : id === 'climate.demo_panelovn' || id === 'sensor.demo_panelovn_power' ? 'dev-pan' : id.startsWith('sensor.plugg_soverom') ? 'dev-plug' : null, area_id: id.includes('hovedhus') || id.includes('benk') ? 'kjokken' : 'hybel' })));
     case 'history/history_during_period': {
       // Syntetisk historikk: døgnvariasjon hvert 10. minutt.
       const out = {};

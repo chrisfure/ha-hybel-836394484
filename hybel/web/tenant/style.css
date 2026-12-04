@@ -483,3 +483,18 @@ a.inv-row { color: inherit; text-decoration: none; }
 .fade-range { width: 100%; accent-color: var(--btn); height: 32px; }
 .fade-out { color: var(--ink); margin-left: 4px; }
 .ae-actions { gap: 8px; }
+
+/* Strøm: alt sammenlagt (stablede stolper per måler) */
+.chart-svg.energy .bar.hit { fill: transparent; stroke: none; }
+.chart-svg.energy .bar.hit.sel { fill: rgba(0, 0, 0, .12); }
+.chart-svg.energy .seg { pointer-events: none; }
+.p0 { fill: #E2B254; background: #E2B254; }
+.p1 { fill: #4F8F86; background: #4F8F86; }
+.p2 { fill: #C2704A; background: #C2704A; }
+.p3 { fill: #7C8DB8; background: #7C8DB8; }
+.p4 { fill: #9DB36A; background: #9DB36A; }
+.p5 { fill: #B68BB0; background: #B68BB0; }
+.en-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); margin: 4px 2px 2px; }
+.en-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.en-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.en-legend strong { color: var(--ink); font-weight: 600; }

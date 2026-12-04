@@ -1,5 +1,11 @@
 # Endringslogg
 
+## 0.24.0
+
+- Strømforbruk: ny graf «Alt sammenlagt» øverst, med stablede stolper per måler og hvor stor andel hver står for. Totalen tar med alle målere, også dem som er skjult i statistikken.
+- Panelovner med kWh-måler som egen hjelper (Riemann-integral fra effektsensoren, f.eks. Mill) oppdages nå automatisk.
+- Egne strømsensorer (f.eks. smartplugg på panelovn) viser også watt nå, og tas med i sparetips på samme måte som de andre.
+
 ## 0.23.0
 
 - Ny seksjon «Automasjoner» på utleiersiden: se alle automasjoner i hybelen (også leietakers), slå av/på, endre, teste, slette og lage nye.

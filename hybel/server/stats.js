@@ -65,6 +65,28 @@ export class Stats {
     return cands[0]?.id || null;
   }
 
+  // Strømmåler og effektmåler for en enhet. Energitelleren kan ligge på selve enheten, eller være en
+  // hjelper (Riemann-integral) som regner kWh fra enhetens effektsensor (attributtet «source»).
+  async meterFor(entityId) {
+    const attrs = (id) => this.engine.ha.states.get(id)?.attributes || {};
+    const isEnergy = (id) => id.startsWith('sensor.') && attrs(id).device_class === 'energy' && ['kWh', 'Wh'].includes(attrs(id).unit_of_measurement);
+    const devs = await this.deviceSensors(entityId);
+    let power = devs.find((id) => attrs(id).device_class === 'power') || null;
+    let energy = devs.find(isEnergy) || null;
+    if (!energy && power) {
+      for (const [id, st] of this.engine.ha.states) if (isEnergy(id) && st.attributes?.source === power) { energy = id; break; }
+    }
+    return { energy, power };
+  }
+
+  // Effektsensor for en valgt kWh-sensor: på samme enhet, eller kilden til en Riemann-hjelper.
+  async powerFor(energyId) {
+    const attrs = (id) => this.engine.ha.states.get(id)?.attributes || {};
+    const src = attrs(energyId).source;
+    if (src && attrs(src).device_class === 'power') return src;
+    return (await this.deviceSensors(energyId)).find((id) => attrs(id).device_class === 'power') || null;
+  }
+
   // Hvilke måleserier finnes: temperatur fra termostater/varmepumpe (egen føler hvis valgt) og ventilasjonsaggregat.
   async series(includeHidden = false) {
     const out = [];
@@ -73,11 +95,8 @@ export class Stats {
     for (const e of this.engine.enabled()) {
       if (e.kind === 'heat' || e.kind === 'climate') {
         // Strømmåling på samme enhet (f.eks. termostat eller panelovn med energimåler).
-        const devs = await this.deviceSensors(e.entity_id);
-        const st = (id) => this.engine.ha.states.get(id)?.attributes || {};
-        const en = devs.find((id) => st(id).device_class === 'energy' && ['kWh', 'Wh'].includes(st(id).unit_of_measurement));
-        if (en) {
-          const pw = devs.find((id) => st(id).device_class === 'power');
+        const { energy: en, power: pw } = await this.meterFor(e.entity_id);
+        if (en && !(d.stat_sensors || []).some((c) => c.entity_id === en)) {
           energy.push({ id: `e-${e.entity_id}`, label: e.label, sub: 'Strømforbruk', unit: 'kWh', type: 'energy', entity_id: en, power: pw || null });
         }
         if (e.now_sensor) out.push({ id: `t-${e.entity_id}`, label: e.label, sub: 'Temperatur', unit: '°', type: 'temp', entity_id: e.now_sensor, attr: null });
@@ -101,13 +120,15 @@ export class Stats {
       if (!st) continue;
       const a = st.attributes || {};
       if (a.device_class === 'energy' && ['kWh', 'Wh'].includes(a.unit_of_measurement)) {
-        energy.push({ id: `c-${c.entity_id}`, label: c.label || a.friendly_name || c.entity_id, sub: 'Strømforbruk', unit: 'kWh', type: 'energy', entity_id: c.entity_id, power: null, custom: true });
+        energy.push({ id: `c-${c.entity_id}`, label: c.label || a.friendly_name || c.entity_id, sub: 'Strømforbruk', unit: 'kWh', type: 'energy', entity_id: c.entity_id, power: await this.powerFor(c.entity_id), custom: true });
         continue;
       }
       const type = a.device_class === 'temperature' || ['°C', '°F'].includes(a.unit_of_measurement) ? 'temp' : a.device_class === 'humidity' ? 'hum' : 'other';
       const unit = type === 'temp' ? '°' : type === 'hum' ? '%' : a.unit_of_measurement || '';
       out.push({ id: `c-${c.entity_id}`, label: c.label || a.friendly_name || c.entity_id, sub: a.friendly_name && c.label && c.label !== a.friendly_name ? a.friendly_name : type === 'temp' ? 'Temperatur' : type === 'hum' ? 'Luftfuktighet' : '', unit, type, entity_id: c.entity_id, attr: null, custom: true });
     }
+    // Sammenlagt strømforbruk for alt som har strømmåler (først, så resten kan sees i perspektiv).
+    if (energy.length > 1) out.push({ id: 'e-total', label: 'Alt sammenlagt', sub: 'Strømforbruk', unit: 'kWh', type: 'energy', total: true });
     out.push(...energy);
     // Rekkefølge valgt av utleier; nye målinger havner sist.
     const order = d.stat_order || [];
@@ -194,7 +215,24 @@ export class Stats {
         points: pts
       };
     });
-    const energy = edefs.length ? await this.energy(edefs, range) : [];
+    const parts = edefs.filter((x) => !x.total);
+    let energy = parts.length ? await this.energy(parts, range) : [];
+    // Totalen regnes av alle målerne (også dem utleier har skjult), så den alltid viser hele forbruket.
+    if (edefs.some((x) => x.total)) {
+      const allParts = (await this.series(true)).filter((x) => x.type === 'energy' && !x.total);
+      const hiddenParts = allParts.filter((x) => !parts.some((p) => p.id === x.id));
+      const extra = hiddenParts.length ? await this.energy(hiddenParts, range) : [];
+      const every = [...energy, ...extra];
+      const round = (x) => Math.round(x * 100) / 100;
+      const pts = every[0].times.map((_, i) => round(every.reduce((a, en) => a + en.points[i], 0)));
+      const pws = every.map((en) => en.power).filter((v) => v != null);
+      const tot = { id: 'e-total', label: 'Alt sammenlagt', sub: 'Strømforbruk', unit: 'kWh', type: 'energy', total: true,
+        times: every[0].times, points: pts, total: round(pts.reduce((a, b) => a + b, 0)), since: null,
+        power: pws.length ? Math.round(pws.reduce((a, b) => a + b, 0)) : null,
+        parts: every.map((en) => ({ id: en.id, label: en.label, points: en.points, total: en.total, power: en.power })) };
+      const order = edefs.map((x) => x.id);
+      energy = [...energy, tot].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    }
     const data = { range, start, end, bucket: R.bucket, series, energy, price: this.engine.data.electricity?.price_per_kwh ?? null };
     this.cache.set(key, { at: Date.now(), data });
     return data;

@@ -103,8 +103,9 @@ export class Advisor {
 
     const stepH = Math.round(week.bucket / 3600e3);
     const series = week.series.map((s) => ({ hva: `${s.label}${s.sub ? ` (${s.sub})` : ''}`, enhet: s.unit, snitt: s.avg, min: r1(s.min), maks: r1(s.max), per_2t: s.points }));
-    const energyWeek = week.energy.map((en) => ({ hva: en.label, kwh_per_dag: en.points.map(r1), watt_nå: en.power, målt_fra: en.since && en.since > week.start + 6 * 3600e3 ? new Date(en.since).toLocaleString('nb-NO', { timeZone: 'Europe/Oslo', dateStyle: 'medium', timeStyle: 'short' }) : 'hele uken', totalt_kwh: r1(en.total) }));
-    const energyDay = day.energy.map((en) => ({ hva: en.label, kwh_per_time_siste_døgn: en.points.map(r1) }));
+    const enLabel = (en) => (en.total && en.parts ? 'Alt sammenlagt (summen av målerne over – ikke legg sammen på nytt)' : en.label);
+    const energyWeek = week.energy.map((en) => ({ hva: enLabel(en), kwh_per_dag: en.points.map(r1), watt_nå: en.power, målt_fra: en.since && en.since > week.start + 6 * 3600e3 ? new Date(en.since).toLocaleString('nb-NO', { timeZone: 'Europe/Oslo', dateStyle: 'medium', timeStyle: 'short' }) : 'hele uken', totalt_kwh: r1(en.total) }));
+    const energyDay = day.energy.map((en) => ({ hva: enLabel(en), kwh_per_time_siste_døgn: en.points.map(r1) }));
     const autos = (this.d.automations || []).filter((a) => a.enabled !== false).map((a) => eng.describeAutomation(a));
 
     // Utetemperatur per døgn og graddager (grunnlag 17 °C), og strøm per graddag.
@@ -120,7 +121,7 @@ export class Advisor {
       const gd = r1(days.reduce((acc, t) => acc + (t == null ? 0 : Math.max(0, 17 - t)), 0));
       outdoor = {
         snitt_per_døgn_siste_uke: days, graddager_siste_uke: gd, nå: out.now,
-        kwh_per_graddag: gd > 0 ? week.energy.map((en) => ({ hva: en.label, kwh_per_graddag: r1(en.total / gd) })) : []
+        kwh_per_graddag: gd > 0 ? week.energy.map((en) => ({ hva: enLabel(en), kwh_per_graddag: r1(en.total / gd) })) : []
       };
     }
     const vent = await this.ventFacts(ents.filter((e) => e.kind === 'vent'));
