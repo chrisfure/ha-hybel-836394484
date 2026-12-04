@@ -132,7 +132,9 @@ export class Stats {
     out.push(...energy);
     // Rekkefølge valgt av utleier; nye målinger havner sist.
     const order = d.stat_order || [];
-    const pos = (id) => { const i = order.indexOf(id); return i < 0 ? 1000 : i; };
+    const firstEnergy = Math.min(...out.filter((x) => x.type === 'energy' && !x.total).map((x) => { const i = order.indexOf(x.id); return i < 0 ? 1000 : i; }), 1000);
+    // Totalen havner foran de andre strømmålerne til utleier har flyttet den selv.
+    const pos = (id) => { const i = order.indexOf(id); return i >= 0 ? i : id === 'e-total' ? firstEnergy - 0.5 : 1000; };
     out.forEach((x, i) => { x._n = i; });
     out.sort((a, b) => pos(a.id) - pos(b.id) || a._n - b._n);
     const hidden = new Set(d.stat_hidden || []);

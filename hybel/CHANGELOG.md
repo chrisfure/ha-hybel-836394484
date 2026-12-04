@@ -1,5 +1,9 @@
 # Endringslogg
 
+## 0.24.1
+
+- «Alt sammenlagt» står foran de andre strømgrafene.
+
 ## 0.24.0
 
 - Strømforbruk: ny graf «Alt sammenlagt» øverst, med stablede stolper per måler og hvor stor andel hver står for. Totalen tar med alle målere, også dem som er skjult i statistikken.
