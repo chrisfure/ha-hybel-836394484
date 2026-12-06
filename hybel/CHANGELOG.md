@@ -1,5 +1,9 @@
 # Endringslogg
 
+## 0.24.2
+
+- Sparetips: forbruket fra en strømmåler på ventilasjonen knyttes bare til viftenivå overfor leietaker.
+
 ## 0.24.1
 
 - «Alt sammenlagt» står foran de andre strømgrafene.
