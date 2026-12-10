@@ -141,16 +141,78 @@ export class Stats {
     return includeHidden ? out.map((x) => ({ ...x, hidden: hidden.has(x.id) })) : out.filter((x) => !hidden.has(x.id));
   }
 
-  async get(range = '24h') {
+  // Tidsvindu for et utvalg: døgn (siste 24 t), uke, måned (30 dager) eller én bestemt dag (YYYY-MM-DD).
+  window(range, date) {
+    const now = new Date();
+    const mid = (y, m, d, h = 0) => new Date(y, m, d, h).getTime();
+    if (range === 'day') {
+      const [y, m, d] = date.split('-').map(Number);
+      const start = mid(y, m - 1, d);
+      const etimes = Array.from({ length: 24 }, (_, h) => mid(y, m - 1, d, h));
+      const end = Math.min(mid(y, m - 1, d + 1), now.getTime());
+      // Historikk finnes bare noen dager bakover; eldre dager hentes fra langtidsstatistikken.
+      const recent = now.getTime() - start < 9 * 86400e3;
+      return { start, end, bucket: 3600e3, n: 24, etimes, recent, period: 'hour' };
+    }
+    if (range === '30d') {
+      const etimes = Array.from({ length: 30 }, (_, k) => mid(now.getFullYear(), now.getMonth(), now.getDate() - 29 + k));
+      return { start: etimes[0], end: now.getTime(), bucket: 86400e3, n: 30, etimes, recent: false, period: 'day' };
+    }
     const R = RANGES[range] || RANGES['24h'];
-    const key = `${range}`;
+    const end = now.getTime();
+    const etimes = [];
+    if (range === '7d') for (let k = 6; k >= 0; k--) etimes.push(mid(now.getFullYear(), now.getMonth(), now.getDate() - k));
+    else { const h0 = mid(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours()); for (let k = 23; k >= 0; k--) etimes.push(h0 - k * 3600e3); }
+    return { start: end - R.ms, end, bucket: R.bucket, n: Math.ceil(R.ms / R.bucket), etimes, recent: true };
+  }
+
+  async get(range = '24h', date = null) {
+    if (range === 'day') {
+      const today = new Date();
+      const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date)) || Number.isNaN(Date.parse(date)) || date > iso) throw new Error('Ugyldig dato');
+      if (Date.now() - Date.parse(date) > 400 * 86400e3) throw new Error('Velg en dag det siste året');
+    } else if (!['24h', '7d', '30d'].includes(range)) range = '24h';
+    const key = `${range}:${date || ''}`;
     const hit = this.cache.get(key);
     if (hit && Date.now() - hit.at < 120e3) return hit.data;
     const all = await this.series();
-    const defs = all.filter((x) => x.type !== 'energy');
+    const W = this.window(range, date);
+    const { start, end, bucket, n } = W;
+    let defs = all.filter((x) => x.type !== 'energy');
     const edefs = all.filter((x) => x.type === 'energy');
-    const end = Date.now();
-    const start = end - R.ms;
+    let series;
+    if (W.recent) series = await this.lineHistory(defs, start, end, bucket, n);
+    else {
+      // Langtidsstatistikk finnes bare for sensorer (ikke attributter på termostater o.l.).
+      defs = defs.filter((x) => x.entity_id?.startsWith('sensor.') && !x.attr);
+      series = await this.lineStats(defs, W);
+    }
+    const parts = edefs.filter((x) => !x.total);
+    let energy = parts.length ? await this.energy(parts, W) : [];
+    // Totalen regnes av alle målerne (også dem utleier har skjult), så den alltid viser hele forbruket.
+    if (edefs.some((x) => x.total)) {
+      const allParts = (await this.series(true)).filter((x) => x.type === 'energy' && !x.total);
+      const hiddenParts = allParts.filter((x) => !parts.some((p) => p.id === x.id));
+      const extra = hiddenParts.length ? await this.energy(hiddenParts, W) : [];
+      const every = [...energy, ...extra];
+      const round = (x) => Math.round(x * 100) / 100;
+      const pts = every[0].times.map((_, i) => round(every.reduce((a, en) => a + en.points[i], 0)));
+      const pws = every.map((en) => en.power).filter((v) => v != null);
+      const tot = { id: 'e-total', label: 'Alt sammenlagt', sub: 'Strømforbruk', unit: 'kWh', type: 'energy', total: true,
+        times: every[0].times, points: pts, total: round(pts.reduce((a, b) => a + b, 0)), since: null,
+        power: pws.length ? Math.round(pws.reduce((a, b) => a + b, 0)) : null,
+        parts: every.map((en) => ({ id: en.id, label: en.label, points: en.points, total: en.total, power: en.power })) };
+      const order = edefs.map((x) => x.id);
+      energy = [...energy, tot].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    }
+    const data = { range, date: range === 'day' ? date : null, start, end, bucket, series, energy, price: this.engine.data.electricity?.price_per_kwh ?? null };
+    this.cache.set(key, { at: Date.now(), data });
+    return data;
+  }
+
+  // Temperatur/fukt fra historikken: tidsvektet snitt per bøtte.
+  async lineHistory(defs, start, end, bucket, n) {
     let hist = {};
     if (defs.length) {
       try {
@@ -168,31 +230,26 @@ export class Stats {
         throw new Error('Fikk ikke hentet historikk fra Home Assistant');
       }
     }
-    const n = Math.ceil(R.ms / R.bucket);
-    const series = defs.map((d) => {
+    return defs.map((d) => {
       const rows = hist[d.entity_id] || [];
-      // Rådata: [tid, verdi]
       const raw = [];
       let lastAttrs = null;
       for (const r of rows) {
         const t = (r.lu ?? r.lc ?? 0) * 1000 || Date.parse(r.last_updated || r.last_changed);
         if (r.a) lastAttrs = r.a;
         const v = d.attr ? Number((r.a || lastAttrs || {})[d.attr]) : Number(r.s ?? r.state);
-        if (!Number.isFinite(v)) continue;
-        if ((d.type === 'temp' || d.type === 'out') && (v < -50 || v > 60)) continue;
-        if (d.type === 'other' && Math.abs(v) > 1e7) continue;
-        if (d.type === 'hum' && (v < 0 || v > 100)) continue;
+        if (!this.validValue(d, v)) continue;
         raw.push([t, v]);
       }
-      raw.sort((a, b) => a[0] - b[0]);
-      // Tidsvektet snitt per bøtte, med siste kjente verdi videreført.
+      raw.sort((x, y) => x[0] - y[0]);
       const pts = [];
       let i = 0;
       let carry = null;
       while (i < raw.length && raw[i][0] < start) carry = raw[i++][1];
-      for (let b = 0; b < n; b++) {
-        const b0 = start + b * R.bucket;
-        const b1 = Math.min(end, b0 + R.bucket);
+      for (let k = 0; k < n; k++) {
+        const b0 = start + k * bucket;
+        if (b0 >= end) { pts.push(null); continue; }
+        const b1 = Math.min(end, b0 + bucket);
         let sum = 0, w = 0, t = b0, v = carry;
         while (i < raw.length && raw[i][0] < b1) {
           if (v !== null) { sum += v * (raw[i][0] - t); w += raw[i][0] - t; }
@@ -204,59 +261,137 @@ export class Stats {
         carry = v;
         pts.push(w > 0 ? Math.round((sum / w) * 10) / 10 : null);
       }
-      const vals = raw.filter(([t]) => t >= start).map(([, v]) => v);
-      const st = this.engine.ha.states.get(d.entity_id);
-      const nowV = d.attr ? Number(st?.attributes?.[d.attr]) : Number(st?.state);
-      const valid = pts.filter((p) => p !== null);
-      return {
-        id: d.id, label: d.label, sub: d.sub, unit: d.unit, type: d.type,
-        now: Number.isFinite(nowV) ? Math.round(nowV * 10) / 10 : null,
-        min: vals.length ? Math.min(...vals) : null,
-        max: vals.length ? Math.max(...vals) : null,
-        avg: valid.length ? Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10 : null,
-        points: pts
-      };
+      const vals = raw.filter(([t]) => t >= start && t < end).map(([, v]) => v);
+      return this.lineOut(d, pts, vals.length ? Math.min(...vals) : null, vals.length ? Math.max(...vals) : null);
     });
-    const parts = edefs.filter((x) => !x.total);
-    let energy = parts.length ? await this.energy(parts, range) : [];
-    // Totalen regnes av alle målerne (også dem utleier har skjult), så den alltid viser hele forbruket.
-    if (edefs.some((x) => x.total)) {
-      const allParts = (await this.series(true)).filter((x) => x.type === 'energy' && !x.total);
-      const hiddenParts = allParts.filter((x) => !parts.some((p) => p.id === x.id));
-      const extra = hiddenParts.length ? await this.energy(hiddenParts, range) : [];
-      const every = [...energy, ...extra];
-      const round = (x) => Math.round(x * 100) / 100;
-      const pts = every[0].times.map((_, i) => round(every.reduce((a, en) => a + en.points[i], 0)));
-      const pws = every.map((en) => en.power).filter((v) => v != null);
-      const tot = { id: 'e-total', label: 'Alt sammenlagt', sub: 'Strømforbruk', unit: 'kWh', type: 'energy', total: true,
-        times: every[0].times, points: pts, total: round(pts.reduce((a, b) => a + b, 0)), since: null,
-        power: pws.length ? Math.round(pws.reduce((a, b) => a + b, 0)) : null,
-        parts: every.map((en) => ({ id: en.id, label: en.label, points: en.points, total: en.total, power: en.power })) };
-      const order = edefs.map((x) => x.id);
-      energy = [...energy, tot].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-    }
-    const data = { range, start, end, bucket: R.bucket, series, energy, price: this.engine.data.electricity?.price_per_kwh ?? null };
-    this.cache.set(key, { at: Date.now(), data });
-    return data;
   }
 
-  // Strømforbruk per time (døgn) eller per dag (uke) fra en kWh-teller (total_increasing).
-  async energy(defs, range) {
-    const now = new Date();
-    const times = [];
-    if (range === '7d') {
-      for (let k = 6; k >= 0; k--) times.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() - k).getTime());
-    } else {
-      const h0 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours()).getTime();
-      for (let k = 23; k >= 0; k--) times.push(h0 - k * 3600e3);
+  validValue(d, v) {
+    if (!Number.isFinite(v)) return false;
+    if ((d.type === 'temp' || d.type === 'out') && (v < -50 || v > 60)) return false;
+    if (d.type === 'other' && Math.abs(v) > 1e7) return false;
+    if (d.type === 'hum' && (v < 0 || v > 100)) return false;
+    return true;
+  }
+
+  lineOut(d, pts, min, max) {
+    const st = this.engine.ha.states.get(d.entity_id);
+    const nowV = d.attr ? Number(st?.attributes?.[d.attr]) : Number(st?.state);
+    const valid = pts.filter((p) => p !== null);
+    return {
+      id: d.id, label: d.label, sub: d.sub, unit: d.unit, type: d.type,
+      now: Number.isFinite(nowV) ? Math.round(nowV * 10) / 10 : null,
+      min, max,
+      avg: valid.length ? Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10 : null,
+      points: pts
+    };
+  }
+
+  // Langtidsstatistikk fra Home Assistant (snitt/min/maks per time eller dag).
+  async statsRows(ids, start, end, period, types) {
+    if (!ids.length) return {};
+    try {
+      return await this.engine.ha.send({
+        type: 'recorder/statistics_during_period',
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        statistic_ids: [...new Set(ids)],
+        period,
+        types,
+        units: { energy: 'kWh' }
+      }) || {};
+    } catch (err) {
+      log.warn('Kunne ikke hente langtidsstatistikk:', err.message);
+      return {};
     }
+  }
+
+  static bucketIndex(times, t) {
+    if (t < times[0] - 60e3) return -1;
+    let b = times.length - 1;
+    while (b > 0 && times[b] > t + 60e3) b--;
+    return b;
+  }
+
+  async lineStats(defs, W) {
+    const rows = await this.statsRows(defs.map((d) => d.entity_id), W.start, W.end, W.period, ['mean', 'min', 'max']);
+    const out = [];
+    for (const d of defs) {
+      const list = rows[d.entity_id] || [];
+      if (!list.length) continue;
+      const pts = W.etimes.map(() => null);
+      let mn = null, mx = null;
+      for (const r of list) {
+        const t = typeof r.start === 'number' ? r.start : Date.parse(r.start);
+        const b = Stats.bucketIndex(W.etimes, t);
+        if (b < 0 || !this.validValue(d, Number(r.mean))) continue;
+        pts[b] = Math.round(Number(r.mean) * 10) / 10;
+        if (this.validValue(d, Number(r.min))) mn = mn === null ? Number(r.min) : Math.min(mn, Number(r.min));
+        if (this.validValue(d, Number(r.max))) mx = mx === null ? Number(r.max) : Math.max(mx, Number(r.max));
+      }
+      out.push(this.lineOut(d, pts, mn, mx));
+    }
+    return out;
+  }
+
+  // Strømforbruk per bøtte (time eller dag). Nylige perioder regnes fra historikken (med inneværende
+  // time), eldre fra langtidsstatistikken. For måned brukes statistikk, og dagen i dag fra historikken.
+  async energy(defs, W) {
+    if (W.recent) return this.energyHistory(defs, W.etimes, W.end);
+    const res = await this.energyStats(defs, W.etimes, W.period, W.end);
+    // Målere uten langtidsstatistikk: regn fra historikken i stedet (kan mangle eldre data).
+    const missing = defs.filter((d, i) => !res[i].has);
+    const hist = missing.length ? await this.energyHistory(missing, W.etimes, W.end) : [];
+    let out = res.map((r, i) => (r.has ? r.en : hist[missing.indexOf(defs[i])]));
+    if (W.period === 'day') {
+      const t0 = W.etimes[W.etimes.length - 1];
+      const today = await this.energyHistory(defs, [t0], W.end);
+      out = out.map((en, i) => {
+        if (missing.includes(defs[i])) return en;
+        const points = [...en.points.slice(0, -1), today[i].points[0]];
+        return { ...en, points, total: Math.round(points.reduce((a, b) => a + b, 0) * 100) / 100 };
+      });
+    }
+    return out;
+  }
+
+  energyOut(d, times, pts, since) {
+    const unit = this.engine.ha.states.get(d.entity_id)?.attributes?.unit_of_measurement;
+    const k = unit === 'Wh' ? 1 / 1000 : 1;
+    const round = (x) => Math.round(x * 100) / 100;
+    const pw = d.power ? Number(this.engine.ha.states.get(d.power)?.state) : NaN;
+    return {
+      id: d.id, label: d.label, sub: d.sub, unit: 'kWh', type: 'energy',
+      times, points: pts.map(round), total: round(pts.reduce((a, b) => a + b, 0)), since,
+      power: Number.isFinite(pw) ? Math.round(pw) : null,
+      meter: Number(this.engine.ha.states.get(d.entity_id)?.state) * k || null
+    };
+  }
+
+  async energyStats(defs, times, period, end) {
+    const rows = await this.statsRows(defs.map((d) => d.entity_id), times[0], end, period, ['change']);
+    return defs.map((d) => {
+      const list = rows[d.entity_id] || [];
+      const pts = times.map(() => 0);
+      for (const r of list) {
+        const t = typeof r.start === 'number' ? r.start : Date.parse(r.start);
+        const b = Stats.bucketIndex(times, t);
+        const v = Number(r.change);
+        if (b >= 0 && Number.isFinite(v) && v >= 0 && v < 500) pts[b] += v;
+      }
+      return { has: list.length > 0, en: this.energyOut(d, times, pts, null) };
+    });
+  }
+
+  // Strømforbruk fra kWh-tellerens historikk (total_increasing).
+  async energyHistory(defs, times, end) {
     const from = times[0] - 12 * 3600e3;
     let hist = {};
     try {
       hist = await this.engine.ha.send({
         type: 'history/history_during_period',
         start_time: new Date(from).toISOString(),
-        end_time: now.toISOString(),
+        end_time: new Date(end).toISOString(),
         entity_ids: [...new Set(defs.map((d) => d.entity_id))],
         minimal_response: true,
         no_attributes: true,
@@ -276,8 +411,8 @@ export class Stats {
       const k = unit === 'Wh' ? 1 / 1000 : 1;
       const rows = (hist[d.entity_id] || [])
         .map((r) => [(r.lu ?? r.lc ?? 0) * 1000 || Date.parse(r.last_updated || r.last_changed), Number(r.s ?? r.state) * k])
-        .filter(([, v]) => Number.isFinite(v))
-        .sort((a, b) => a[0] - b[0]);
+        .filter(([t, v]) => Number.isFinite(v) && t <= end)
+        .sort((x, y) => x[0] - y[0]);
       const pts = times.map(() => 0);
       let prev = null;
       for (const [t, v] of rows) {
@@ -290,14 +425,7 @@ export class Stats {
         }
         prev = v;
       }
-      const round = (x) => Math.round(x * 100) / 100;
-      const pw = d.power ? Number(this.engine.ha.states.get(d.power)?.state) : NaN;
-      return {
-        id: d.id, label: d.label, sub: d.sub, unit: 'kWh', type: 'energy',
-        times, points: pts.map(round), total: round(pts.reduce((a, b) => a + b, 0)), since: rows.length ? rows[0][0] : null,
-        power: Number.isFinite(pw) ? Math.round(pw) : null,
-        meter: Number(this.engine.ha.states.get(d.entity_id)?.state) * k || null
-      };
+      return this.energyOut(d, times, pts, rows.length ? rows[0][0] : null);
     });
   }
 }

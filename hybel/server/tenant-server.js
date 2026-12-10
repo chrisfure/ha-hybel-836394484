@@ -88,7 +88,7 @@ export function startTenantServer({ engine, options, webRoot, port }) {
       }
       if (url.pathname === '/api/stats' && req.method === 'GET') {
         try {
-          return sendJson(res, 200, { ok: true, ...(await engine.stats.get(url.searchParams.get('range') || '24h')) });
+          return sendJson(res, 200, { ok: true, ...(await engine.stats.get(url.searchParams.get('range') || '24h', url.searchParams.get('date'))) });
         } catch (err) {
           return sendJson(res, 502, { ok: false, error: err.message });
         }

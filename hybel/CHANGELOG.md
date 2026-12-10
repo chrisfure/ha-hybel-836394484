@@ -1,5 +1,11 @@
 # Endringslogg
 
+## 0.25.0
+
+- Statistikk: ny visning «Måned» med strømforbruk per dag de siste 30 dagene (hentet fra Home Assistants langtidsstatistikk), og snittemperatur per dag for sensorer som har det.
+- Trykk på en dag i strømgrafen (uke eller måned) for å åpne dagen time for time – med strøm, temperatur og fukt. Bla til dagen før/etter med pilene.
+- Eldre dager (utover historikken i Home Assistant) hentes fra langtidsstatistikken.
+
 ## 0.24.2
 
 - Sparetips: forbruket fra en strømmåler på ventilasjonen knyttes bare til viftenivå overfor leietaker.

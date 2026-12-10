@@ -134,6 +134,29 @@ function handle(c, msg) {
       }
       return ok(out);
     }
+    case 'recorder/statistics_during_period': {
+      // Syntetisk langtidsstatistikk (endring for kWh, snitt/min/maks ellers).
+      const out = {};
+      const t0 = Date.parse(msg.start_time), t1 = Date.parse(msg.end_time);
+      const step = msg.period === 'day' ? 86400e3 : 3600e3;
+      for (const id of msg.statistic_ids) {
+        if (!id.startsWith('sensor.')) continue;
+        const rows = [];
+        for (let t = t0; t + step <= t1 + 1; t += step) {
+          const day = new Date(t).getDay();
+          if (/energy|energi/.test(id)) {
+            const h = new Date(t).getHours();
+            const perH = (h >= 6 && h <= 9) || (h >= 18 && h <= 22) ? 0.6 : 0.15;
+            rows.push({ start: t, end: t + step, change: Math.round((msg.period === 'day' ? 7 + (day % 3) * 2 + Math.random() * 3 : perH + Math.random() * 0.1) * 100) / 100 });
+          } else {
+            const m = 21 + Math.sin(t / 86400e3) * 1.5;
+            rows.push({ start: t, end: t + step, mean: m, min: m - 1.2, max: m + 1.4 });
+          }
+        }
+        out[id] = rows;
+      }
+      return ok(out);
+    }
     case 'get_services': return ok({ notify: { mobile_app_demo: {}, notify: {} } });
     default: return c.send({ id: msg.id, type: 'result', success: false, error: { message: 'unknown' } });
   }

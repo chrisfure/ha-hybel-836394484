@@ -1264,17 +1264,21 @@ function tabsHTML() {
 
 // ---------- statistikk ----------
 
-S.stats = { range: store.get('hybel-stat-range') === '7d' ? '7d' : '24h', data: null, loading: false, error: null };
+S.stats = { range: ['7d', '30d'].includes(store.get('hybel-stat-range')) ? store.get('hybel-stat-range') : '24h', date: null, data: null, loading: false, error: null };
+
+const isoDay = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const statKey = () => (S.stats.date ? `day:${S.stats.date}` : S.stats.range);
+const dataKey = (d) => (d.range === 'day' ? `day:${d.date}` : d.range);
 
 async function loadStats() {
-  const range = S.stats.range;
+  const key = statKey();
   S.stats.loading = true;
   S.stats.error = null;
   try {
-    const r = await fetch(`api/stats?range=${range}`, { credentials: 'same-origin' });
+    const r = await fetch(S.stats.date ? `api/stats?range=day&date=${S.stats.date}` : `api/stats?range=${S.stats.range}`, { credentials: 'same-origin' });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'Feil');
-    if (S.stats.range === range) S.stats.data = j;
+    if (statKey() === key) S.stats.data = j;
   } catch (err) {
     S.stats.error = L('Kunne ikke hente statistikk', 'Could not load statistics');
   }
@@ -1287,7 +1291,7 @@ const fmtVal = (v, unit) => (v == null ? '–' : unit === '%' ? `${Math.round(v)
 
 function tickLabel(t, range) {
   const d = new Date(t);
-  if (range === '24h') return `${String(d.getHours()).padStart(2, '0')}`;
+  if (range === '24h' || range === 'day') return `${String(d.getHours()).padStart(2, '0')}`;
   if (range === '7d') return d.toLocaleDateString(LOC, { weekday: 'short' }).replace('.', '');
   return `${d.getDate()}.${d.getMonth() + 1}`;
 }
@@ -1331,7 +1335,13 @@ const kwhStr = (v) => `${(v ?? 0).toLocaleString(LOC, { minimumFractionDigits: v
 
 function barLabel(t, range) {
   const d = new Date(t);
+  if (range === '30d') return `${d.getDate()}.${d.getMonth() + 1}`;
   return range === '7d' ? d.toLocaleDateString(LOC, { weekday: 'short' }).replace('.', '') : String(d.getHours()).padStart(2, '0');
+}
+const dayPicker = (range) => range === '7d' || range === '30d';
+function rangeSub(d) {
+  if (d.range === 'day') return new Date(`${d.date}T12:00:00`).toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'long' });
+  return d.range === '30d' ? L('Siste 30 dager', 'Last 30 days') : d.range === '7d' ? L('Siste 7 dager', 'Last 7 days') : L('Siste døgn', 'Last 24 hours');
 }
 
 function barsSVG(en, range) {
@@ -1360,19 +1370,26 @@ function barsSVG(en, range) {
   } else {
     bars = en.points.map((v, i) => `<rect class="bar${i === n - 1 ? ' cur-b' : ''}" data-i="${i}" x="${bx(i)}" y="${y(v).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${Math.max(0, H - B - y(v)).toFixed(1)}" rx="${Math.min(3, bw * 0.2).toFixed(1)}"/>`).join('');
   }
-  const every = range === '7d' ? 1 : 6;
-  const labels = en.times.map((t, i) => (i % every === 0 || (range !== '7d' && i === n - 1) ? `<text x="${(LM + i * bw + bw / 2).toFixed(1)}" y="${H - 5}" class="xl" text-anchor="middle">${range !== '7d' && i === n - 1 ? L('nå', 'now') : barLabel(t, range)}</text>` : '')).join('');
-  return `<svg class="chart-svg energy" viewBox="0 0 ${W} ${H}" data-bars="${esc(en.id)}" role="img" aria-label="${esc(en.label)}">${grid}${bars}${labels}</svg>`;
+  const every = range === '7d' ? 1 : range === '30d' ? 7 : 6;
+  const nowLast = range === '24h';
+  const labels = en.times.map((t, i) => {
+    const show = range === '30d' ? (n - 1 - i) % every === 0 : i % every === 0 || (nowLast && i === n - 1);
+    if (!show) return '';
+    const txt = nowLast && i === n - 1 ? L('nå', 'now') : range === '30d' && i === n - 1 ? L('i dag', 'today') : barLabel(t, range);
+    return `<text x="${(LM + i * bw + bw / 2).toFixed(1)}" y="${H - 5}" class="xl" text-anchor="middle">${txt}</text>`;
+  }).join('');
+  return `<svg class="chart-svg energy${dayPicker(range) ? ' daypick' : ''}" viewBox="0 0 ${W} ${H}" data-bars="${esc(en.id)}" role="img" aria-label="${esc(en.label)}">${grid}${bars}${labels}</svg>`;
 }
 
 function energyCard(en, d) {
-  const per = d.range === '7d' ? L('dag', 'day') : L('time', 'hour');
+  const per = dayPicker(d.range) ? L('dag', 'day') : L('time', 'hour');
+  const live = d.range === '24h' || (d.range === 'day' && d.date === isoDay(Date.now()));
   const price = d.price;
   const top = Math.max(...en.points);
   const avg = en.total / Math.max(1, en.points.length);
   const legend = en.parts ? `<div class="en-legend">${en.parts.map((p, k) => `<span><i class="p${k % 6}"></i>${esc(p.label)} <strong>${en.total > 0 ? Math.round((p.total / en.total) * 100) : 0} %</strong></span>`).join('')}</div>` : '';
   return `<section class="card stat-card energy${en.parts ? ' en-total' : ''}">
-    <div class="stat-top"><span><span class="t">${en.parts ? L('Alt sammenlagt', 'Everything combined') : esc(en.label)}</span><span class="s">${d.range === '7d' ? L('Siste 7 dager', 'Last 7 days') : L('Siste døgn', 'Last 24 hours')}${en.power != null ? L(` · bruker ${en.power.toLocaleString(LOC)} W nå`, ` · using ${en.power.toLocaleString(LOC)} W now`) : ''}</span></span>
+    <div class="stat-top"><span><span class="t">${en.parts ? L('Alt sammenlagt', 'Everything combined') : esc(en.label)}</span><span class="s">${esc(rangeSub(d))}${live && en.power != null ? L(` · bruker ${en.power.toLocaleString(LOC)} W nå`, ` · using ${en.power.toLocaleString(LOC)} W now`) : ''}</span></span>
       <span class="stat-now"><span class="v" data-readout="${esc(en.id)}">${kwhStr(en.total)}</span><span class="s" data-readout-t="${esc(en.id)}">${price != null ? `≈ ${nok(Math.round(en.total * price * 100) / 100)}` : L('totalt', 'total')}</span></span></div>
     ${barsSVG(en, d.range)}${legend}
     <div class="stat-chips"><span>${L(`Snitt per ${per}`, `Average per ${per}`)} <strong>${kwhStr(avg)}</strong></span><span>${L(`Høyeste ${per}`, `Highest ${per}`)} <strong>${kwhStr(top)}</strong></span><span>${price != null ? L('Kostnad', 'Cost') : L('Totalt', 'Total')} <strong>${price != null ? esc(nok(Math.round(en.total * price))) : kwhStr(en.total)}</strong></span></div>
@@ -1380,9 +1397,10 @@ function energyCard(en, d) {
 }
 
 function lineCard(sr, d) {
+  const live = d.range !== 'day' && d.range !== '30d';
   return `<section class="card stat-card ${sr.type}">
-      <div class="stat-top"><span><span class="t">${esc(statWord(sr.label))}</span><span class="s">${esc(statWord(sr.sub))}</span></span>
-        <span class="stat-now"><span class="v" data-readout="${sr.id}">${fmtVal(sr.now, sr.unit)}</span><span class="s" data-readout-t="${sr.id}">${L('nå', 'now')}</span></span></div>
+      <div class="stat-top"><span><span class="t">${esc(statWord(sr.label))}</span><span class="s">${esc(statWord(sr.sub))}${live ? '' : ` · ${esc(rangeSub(d))}`}</span></span>
+        <span class="stat-now"><span class="v" data-readout="${sr.id}">${fmtVal(live ? sr.now : sr.avg, sr.unit)}</span><span class="s" data-readout-t="${sr.id}">${live ? L('nå', 'now') : L('snitt', 'average')}</span></span></div>
       ${chartSVG(sr, d)}
       <div class="stat-chips"><span>${L('Laveste', 'Lowest')} <strong>${fmtVal(sr.min, sr.unit)}</strong></span><span>${L('Snitt', 'Average')} <strong>${fmtVal(sr.avg, sr.unit)}</strong></span><span>${L('Høyeste', 'Highest')} <strong>${fmtVal(sr.max, sr.unit)}</strong></span></div>
       ${sr.type === 'hum' ? `<p class="note">${L('Det grønne feltet (30–60 %) er god luftfuktighet innendørs. Over 60 % over tid kan gi fukt og mugg – luft ut eller bruk høy ventilasjon.', 'The green band (30–60 %) is good indoor humidity. Above 60 % for long periods can cause damp and mould – air the room or use high ventilation.')}</p>` : ''}
@@ -1392,10 +1410,24 @@ function lineCard(sr, d) {
 function statsTab() {
   const st = S.stats;
   if (!st.data && !st.loading && !st.error) loadStats();
-  const ranges = [['24h', L('Døgn', '24 hours')], ['7d', L('Uke', 'Week')]];
-  let h = `<div class="seg stat-seg" style="grid-template-columns: repeat(2, minmax(0, 1fr))">${ranges.map(([k, l]) => `<button aria-pressed="${st.range === k}" data-act="stat-range" data-v="${k}">${l}</button>`).join('')}</div>`;
+  const ranges = [['24h', L('Døgn', '24 hours')], ['7d', L('Uke', 'Week')], ['30d', L('Måned', 'Month')]];
+  let h;
+  if (st.date) {
+    const today = isoDay(Date.now());
+    const dt = new Date(`${st.date}T12:00:00`);
+    const back = st.range === '30d' ? L('Måned', 'Month') : st.range === '7d' ? L('Uke', 'Week') : L('Døgn', '24 hours');
+    h = `<div class="stat-day">
+      <button class="chip-btn" data-act="stat-day-close">${svg('M15 18l-6-6 6-6', 16, 2.2)} ${back}</button>
+      <div class="stat-day-nav">
+        <button class="tool-btn" data-act="stat-day-step" data-v="-1" aria-label="${L('Dagen før', 'Previous day')}">${svg('M15 18l-6-6 6-6', 18, 2.2)}</button>
+        <strong>${esc(st.date === today ? L('I dag', 'Today') : dt.toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'long' }))}</strong>
+        <button class="tool-btn" data-act="stat-day-step" data-v="1" ${st.date >= today ? 'disabled' : ''} aria-label="${L('Dagen etter', 'Next day')}">${svg('M9 6l6 6-6 6', 18, 2.2)}</button>
+      </div></div>`;
+  } else {
+    h = `<div class="seg stat-seg" style="grid-template-columns: repeat(3, minmax(0, 1fr))">${ranges.map(([k, l]) => `<button aria-pressed="${st.range === k}" data-act="stat-range" data-v="${k}">${l}</button>`).join('')}</div>`;
+  }
   if (st.error) return h + `<div class="notice-soft bad">${esc(st.error)}</div>`;
-  const d = st.data && st.data.range === st.range ? st.data : null;
+  const d = st.data && dataKey(st.data) === statKey() ? st.data : null;
   if (!d) return h + `<p class="intro">${L('Henter statistikk …', 'Loading statistics …')}</p>`;
   const energy = d.energy || [];
   if (!d.series.length && !energy.length) return h + `<p class="intro">${L('Ingen målinger å vise.', 'No measurements to show.')}</p>`;
@@ -1405,9 +1437,10 @@ function statsTab() {
   const totEn = energy.find((e) => e.parts);
   const totalKwh = totEn ? totEn.total : energy.reduce((a, e) => a + e.total, 0);
   const tiles = [];
-  for (const x of inne.filter((x) => x.type !== 'other').slice(0, energy.length && ute.length ? 2 : 3)) tiles.push([x.type === 'hum' ? L('Fukt', 'Humidity') : statWord(x.label), fmtVal(x.now, x.unit), x.id]);
+  const liveNow = !['day', '30d'].includes(d.range);
+  for (const x of inne.filter((x) => x.type !== 'other').slice(0, energy.length && ute.length ? 2 : 3)) tiles.push([x.type === 'hum' ? L('Fukt', 'Humidity') : statWord(x.label), fmtVal(liveNow ? x.now : x.avg, x.unit), x.id]);
   if (energy.length) tiles.push([L('Strøm', 'Power'), kwhStr(totalKwh).replace(' kWh', ''), 'stat-strom', 'kWh']);
-  for (const x of ute) tiles.push([L('Ute', 'Outdoor'), fmtVal(x.now, x.unit), x.id]);
+  for (const x of ute) tiles.push([L('Ute', 'Outdoor'), fmtVal(liveNow ? x.now : x.avg, x.unit), x.id]);
   if (tiles.length > 1) h += `<div class="stat-tiles">${tiles.slice(0, 4).map(([k, v, id, u]) => `<a class="stat-tile" href="#sec-${esc(id)}"><span>${esc(k)}</span><strong>${esc(v)}${u ? `<small> ${u}</small>` : ''}</strong></a>`).join('')}</div>`;
   if (inne.length) {
     h += `<h2 class="group-title stat-h">${L('Inneklima', 'Indoor climate')}</h2>`;
@@ -1422,7 +1455,8 @@ function statsTab() {
     h += `<h2 class="group-title stat-h">${L('Ute', 'Outdoor')}</h2>`;
     for (const sr of ute) h += `<div id="sec-${esc(sr.id)}">${lineCard(sr, d)}</div>`;
   }
-  h += `<p class="note" style="margin:0 4px">${L('Trykk eller dra over en graf for å se verdien på et bestemt tidspunkt.', 'Tap or drag across a chart to see the value at a specific time.')}</p>`;
+  if (!st.date && !d.series.length && d.range === '30d') h += `<p class="note" style="margin:0 4px">${L('Månedsvisningen viser strømforbruket per dag.', 'The month view shows electricity use per day.')}</p>`;
+  h += `<p class="note" style="margin:0 4px">${dayPicker(d.range) ? L('Trykk på en dag i strømgrafen for å se forbruket time for time den dagen.', 'Tap a day in the electricity chart to see that day hour by hour.') : L('Trykk eller dra over en graf for å se verdien på et bestemt tidspunkt.', 'Tap or drag across a chart to see the value at a specific time.')}</p>`;
   return h;
 }
 
@@ -1438,7 +1472,7 @@ function barTap(ev) {
   const t = new Date(en.times[i]);
   const ro = document.querySelector(`[data-readout="${en.id}"]`), rt = document.querySelector(`[data-readout-t="${en.id}"]`);
   if (ro) ro.textContent = kwhStr(en.points[i]);
-  if (rt) rt.textContent = S.stats.data.range === '7d' ? t.toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'short' }) : `${L('kl.', '')} ${String(t.getHours()).padStart(2, '0')}–${String((t.getHours() + 1) % 24).padStart(2, '0')}`.trim();
+  if (rt) rt.textContent = dayPicker(S.stats.data.range) ? t.toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'short' }) : `${L('kl.', '')} ${String(t.getHours()).padStart(2, '0')}–${String((t.getHours() + 1) % 24).padStart(2, '0')}`.trim();
   clearTimeout(barTap.t);
   barTap.t = setTimeout(() => {
     svgEl.querySelectorAll('rect.bar').forEach((b) => b.classList.remove('sel'));
@@ -1447,6 +1481,24 @@ function barTap(ev) {
   }, 2500);
 }
 document.addEventListener('pointerdown', barTap);
+// Uke/måned: trykk på en dag for å åpne den dagen time for time.
+document.addEventListener('click', (ev) => {
+  const r = ev.target.closest && ev.target.closest('svg.daypick[data-bars] rect.bar');
+  if (!r || !S.stats.data) return;
+  const en = (S.stats.data.energy || []).find((x) => x.id === r.closest('svg').dataset.bars);
+  if (!en) return;
+  openStatDay(isoDay(en.times[Number(r.dataset.i)]), en.id);
+});
+function openStatDay(date, focus) {
+  S.stats.date = date;
+  S.stats.focus = focus || S.stats.focus || null;
+  S.stats.data = null;
+  loadStats().then(() => {
+    const el = S.stats.focus && document.querySelector(`svg[data-bars="${CSS.escape(S.stats.focus)}"]`);
+    if (el) el.closest('.stat-card')?.scrollIntoView({ block: 'center' });
+  });
+  render();
+}
 document.addEventListener('pointermove', (ev) => { if (ev.buttons || ev.pointerType === 'mouse') barTap(ev); });
 
 // Dra over grafen: vis verdi og tidspunkt.
@@ -1476,7 +1528,7 @@ function scrub(ev) {
   cur.setAttribute('x1', x); cur.setAttribute('x2', x); cur.style.display = '';
   dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.style.display = '';
   const t = new Date(S.stats.data.start + j * S.stats.data.bucket + S.stats.data.bucket / 2);
-  const tl = S.stats.data.range === '24h' ? `${L('kl. ', '')}${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : t.toLocaleString(LOC, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const tl = S.stats.data.range === '30d' ? t.toLocaleDateString(LOC, { weekday: 'short', day: 'numeric', month: 'short' }) : S.stats.data.range === '24h' || S.stats.data.range === 'day' ? `${L('kl. ', '')}${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : t.toLocaleString(LOC, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const ro = document.querySelector(`[data-readout="${sr.id}"]`), rt = document.querySelector(`[data-readout-t="${sr.id}"]`);
   if (ro) ro.textContent = fmtVal(v, sr.unit);
   if (rt) rt.textContent = tl;
@@ -1490,8 +1542,9 @@ function scrubEnd(ev) {
     svgEl.querySelector('.cur').style.display = 'none';
     svgEl.querySelector('.dot').style.display = 'none';
     const ro = document.querySelector(`[data-readout="${sr.id}"]`), rt = document.querySelector(`[data-readout-t="${sr.id}"]`);
-    if (ro) ro.textContent = fmtVal(sr.now, sr.unit);
-    if (rt) rt.textContent = L('nå', 'now');
+    const live = !['day', '30d'].includes(S.stats.data.range);
+    if (ro) ro.textContent = fmtVal(live ? sr.now : sr.avg, sr.unit);
+    if (rt) rt.textContent = live ? L('nå', 'now') : L('snitt', 'average');
   }, 1500);
 }
 document.addEventListener('pointermove', (ev) => { if (ev.pointerType === 'mouse') scrub(ev); });
@@ -2020,7 +2073,19 @@ function act(a, ds) {
       window.scrollTo(0, 0);
       if (ds.id === 'stat') loadStats();
       return render();
+    case 'stat-day-close':
+      S.stats.date = null;
+      S.stats.data = null;
+      loadStats();
+      return render();
+    case 'stat-day-step': {
+      const dt = new Date(`${S.stats.date}T12:00:00`);
+      dt.setDate(dt.getDate() + Number(ds.v));
+      if (isoDay(dt) > isoDay(Date.now())) return;
+      return openStatDay(isoDay(dt));
+    }
     case 'stat-range':
+      S.stats.date = null;
       S.stats.range = ds.v;
       store.set('hybel-stat-range', ds.v);
       loadStats();
